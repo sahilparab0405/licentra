@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api
+    services:
+      db:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: licentra_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d licentra_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy app tests alembic
+      - name: Bootstrap PostgreSQL roles
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGPASSWORD: ci_postgres_password
+          POSTGRES_DB: licentra_test
+          POSTGRES_USER: postgres
+          LICENTRA_OWNER_PASSWORD: ci_owner_password
+          LICENTRA_APP_PASSWORD: ci_app_password
+          BOOTSTRAP_SQL_PATH: ../scripts/bootstrap_roles.sql
+        run: |
+          sh ../scripts/init_db.sh
+      - name: Run Alembic migrations (MIGRATION_DATABASE_URL scoped to this step only)
+        env:
+          MIGRATION_DATABASE_URL: postgresql+psycopg://licentra_owner:ci_owner_password@127.0.0.1:5432/licentra_test
+        run: uv run alembic upgrade head
+      - name: Run pytest (MIGRATION_DATABASE_URL absent)
+        env:
+          DATABASE_URL: postgresql+psycopg://licentra_app:ci_app_password@127.0.0.1:5432/licentra_test
+          TEST_DATABASE_URL: postgresql+psycopg://licentra_app:ci_app_password@127.0.0.1:5432/licentra_test
+          TEST_ADMIN_DATABASE_URL: postgresql+psycopg://postgres:ci_postgres_password@127.0.0.1:5432/licentra_test
+        run: |
+          test -z "${MIGRATION_DATABASE_URL+x}"
+          uv run pytest -v
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
