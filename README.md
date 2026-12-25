@@ -6,9 +6,17 @@ Creator usage-rights management platform. Spec: [docs/blueprint.md](docs/bluepri
 
 ## Current status
 
-Task **T01** (repository, tooling, `AGENTS.md`, CI) and **T02** (database foundation, role bootstrap, typed config, startup role-safety check, `/api/v1/readyz`, Alembic scaffold) are implemented.
-Deployment proxy, Dockerfile, and wake notice arrive in **T03**.
+Task **T01** (repository, tooling, `AGENTS.md`, CI) and **T02** (database foundation, role bootstrap, typed config, startup role-safety check, `/api/v1/readyz`, Alembic scaffold) are complete (`eb7f50f`).
+**T03-A** through **T03-E** (backend proxy auth, `api/Dockerfile`, Cloudflare Pages `/api/*` proxy, `ServerWakeNotice`, and permanent ₹0 local-verification policy) are implemented locally; external deployment (separate Neon Free stop gate, Render Free, Cloudflare Pages Free) is pending.
 `app.seed` is deferred until domain tables and seed specs exist.
+
+## Permanent ₹0 verification policy
+
+To avoid depending on depletable hosted GitHub Actions compute allowances, authoritative verification runs **locally** on Windows (see [ADR 0001](docs/decisions/0001-zero-cost-local-verification.md)).
+
+- GitHub Actions is disabled at the repository level, and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) is restricted to `workflow_dispatch:` only as a manual reference recipe.
+- **Render Free** and **Cloudflare Pages Free** deploy independently through their native Git integrations (do not gate Render auto-deploy on CI checks).
+- **Pre-deployment stop gates:** verify Render has no payment method attached and cannot generate billable overage; verify a separate Neon Free `licentra` project (never CrewSync's DB) passes `scripts/bootstrap_roles.sql` and runtime-role checks without upgrading or weakening T02 security checks.
 
 ## Prerequisites
 
@@ -16,7 +24,7 @@ Deployment proxy, Dockerfile, and wake notice arrive in **T03**.
 - Python `3.12`
 - [`uv`](https://docs.astral.sh/uv/)
 - Node.js `24` LTS (pinned in [`.node-version`](.node-version); e.g. via `fnm`)
-- **Database (T02):** Native **PostgreSQL 17** on Windows (lightweight local option), or Docker Compose (`pgvector/pgvector:pg17`) for the reproducible container setup.
+- **Database (T02):** Native **PostgreSQL 17** on Windows (Manual service startup, currently deferred) for authoritative local role/RLS testing, or Docker Compose (`pgvector/pgvector:pg17`) as the reproducible container spec.
 
 ## Local setup (T01–T02)
 
@@ -67,25 +75,29 @@ Endpoints:
 
 ## Checks
 
-These match [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+Run these commands locally before every approved commit/push (they also match the manual reference in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
 
 ```powershell
 # Backend (from api/)
 uv sync --frozen
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy app tests
+uv run mypy app tests alembic
 # Full suite (requires PostgreSQL 17 + TEST_DATABASE_URL + TEST_ADMIN_DATABASE_URL; never set MIGRATION_DATABASE_URL):
 uv run pytest -v
 # Unit tests only (when PostgreSQL 17 is not yet installed locally):
 uv run pytest -v -m "not postgres"
 
-# Frontend (from web/)
+# Frontend & Cloudflare Functions (from web/, Node 24; prefix with `fnm exec --using=24 npm.cmd` if needed on Windows)
 npm ci
 npm run lint
 npm run typecheck
+npm run typecheck:functions
+npm run typecheck:tests
 npm test
 npm run build
 ```
+
+For deployed database migrations, run `uv run alembic upgrade head` manually from the local machine against the separate Neon `licentra` database with `MIGRATION_DATABASE_URL` set only for that command and immediately removed afterward. Never store `MIGRATION_DATABASE_URL` in Render or Cloudflare.
 
 `python -m app.seed` will be added and documented when domain tables and seed specs exist.

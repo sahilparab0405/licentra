@@ -1,0 +1,32 @@
+# Local virtual environments and Python caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Tooling and test caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+coverage.xml
+htmlcov/
+
+# Tests and migrations (not part of the runtime image)
+tests/
+alembic/
+alembic.ini
+
+# Secrets and local environment files
+.env
+.env.*
+
+# Repository and build metadata
+.git/
+.gitignore
+Dockerfile
+.dockerignore
+*.md
+*.log
+*.local

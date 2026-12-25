@@ -1,10 +1,12 @@
 name: CI
 
+# Permanent ₹0 policy: authoritative verification runs locally (see
+# docs/decisions/0001-zero-cost-local-verification.md). Disable GitHub Actions
+# at the repository level so zero hosted compute is consumed. This workflow is
+# retained as a manual reference only; Render and Cloudflare Pages deploy
+# independently via their native Git integrations.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 jobs:
   api:
@@ -74,5 +76,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm run typecheck:functions
+      - run: npm run typecheck:tests
       - run: npm test
       - run: npm run build

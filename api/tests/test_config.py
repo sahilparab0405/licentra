@@ -8,6 +8,7 @@ from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.db import create_db_engine
 
 _VALID_DB_URL = "postgresql+psycopg://licentra_app:secret_pw@127.0.0.1:5432/licentra"
+_VALID_PROXY_SECRET = "test-proxy-shared-secret"
 
 
 def test_local_profile_defaults_valid(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -27,9 +28,11 @@ def test_demo_profile_valid_with_fixture_provider(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("UPLOADS_ENABLED", "false")
     monkeypatch.setenv("REGISTRATION_ENABLED", "false")
     monkeypatch.setenv("AI_PROVIDER", "fixture")
+    monkeypatch.setenv("PROXY_SHARED_SECRET", _VALID_PROXY_SECRET)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     settings = load_settings(env_file=None)
     assert settings.deployment_profile == "demo"
+    assert _VALID_PROXY_SECRET not in repr(settings)
 
 
 @pytest.mark.parametrize(
@@ -41,6 +44,9 @@ def test_demo_profile_valid_with_fixture_provider(monkeypatch: pytest.MonkeyPatc
         {"demo_enabled": False},
         {"ai_provider": "gemini"},
         {"ai_provider": "disabled"},
+        {"proxy_shared_secret": None},
+        {"proxy_shared_secret": ""},
+        {"proxy_shared_secret": "   "},
     ],
 )
 def test_demo_profile_rejects_unsafe_flags(overrides: dict[str, object]) -> None:
@@ -51,6 +57,7 @@ def test_demo_profile_rejects_unsafe_flags(overrides: dict[str, object]) -> None
         "uploads_enabled": False,
         "registration_enabled": False,
         "ai_provider": "fixture",
+        "proxy_shared_secret": _VALID_PROXY_SECRET,
     }
     kwargs.update(overrides)
     with pytest.raises(ValidationError):
@@ -65,8 +72,10 @@ def test_full_profile_validation() -> None:
         uploads_enabled=True,
         registration_enabled=False,
         ai_provider="disabled",
+        proxy_shared_secret=_VALID_PROXY_SECRET,  # type: ignore[arg-type]
     )
     assert valid.deployment_profile == "full"
+    assert _VALID_PROXY_SECRET not in repr(valid)
 
     with pytest.raises(ValidationError):
         Settings(
@@ -76,6 +85,7 @@ def test_full_profile_validation() -> None:
             uploads_enabled=False,
             registration_enabled=True,
             ai_provider="gemini",
+            proxy_shared_secret=_VALID_PROXY_SECRET,  # type: ignore[arg-type]
         )
 
     with pytest.raises(ValidationError):
@@ -86,7 +96,62 @@ def test_full_profile_validation() -> None:
             uploads_enabled=True,
             registration_enabled=True,
             ai_provider="fixture",
+            proxy_shared_secret=_VALID_PROXY_SECRET,  # type: ignore[arg-type]
         )
+
+
+@pytest.mark.parametrize("bad_secret", [None, "", "   "])
+def test_full_profile_requires_non_empty_proxy_secret(bad_secret: str | None) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(
+            database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+            deployment_profile="full",
+            demo_enabled=False,
+            uploads_enabled=True,
+            registration_enabled=True,
+            ai_provider="disabled",
+            proxy_shared_secret=bad_secret,  # type: ignore[arg-type]
+        )
+    assert "PROXY_SHARED_SECRET" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("optional_secret", [None, ""])
+def test_local_profile_allows_missing_or_empty_proxy_secret(optional_secret: str | None) -> None:
+    settings = Settings(
+        database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+        deployment_profile="local",
+        proxy_shared_secret=optional_secret,  # type: ignore[arg-type]
+    )
+    assert settings.deployment_profile == "local"
+
+
+def test_local_profile_rejects_whitespace_proxy_secret_and_hides_value() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(
+            database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+            deployment_profile="local",
+            proxy_shared_secret="   \t  ",  # type: ignore[arg-type]
+        )
+    assert "PROXY_SHARED_SECRET" in str(exc_info.value)
+
+    configured = Settings(
+        database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+        deployment_profile="local",
+        proxy_shared_secret="super-secret-value",  # type: ignore[arg-type]
+    )
+    assert "super-secret-value" not in repr(configured)
+    assert "super-secret-value" not in str(configured)
+
+
+def test_padded_proxy_secret_accepted_and_redacted() -> None:
+    configured = Settings(
+        database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+        deployment_profile="local",
+        proxy_shared_secret="  padded-secret-value  ",  # type: ignore[arg-type]
+    )
+    assert configured.proxy_shared_secret is not None
+    assert "padded-secret-value" not in repr(configured)
+    assert "padded-secret-value" not in str(configured)
 
 
 @pytest.mark.parametrize("profile", ["local", "demo", "full"])

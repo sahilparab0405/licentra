@@ -1,7 +1,8 @@
-from collections.abc import AsyncIterator, Callable
+import hmac
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine
 
@@ -9,6 +10,14 @@ from app.core.config import Settings, load_settings
 from app.core.db import check_db_ready, create_db_engine, verify_runtime_role
 
 StartupCheck = Callable[[Engine], None]
+_PUBLIC_HEALTH_PATH = "/api/v1/healthz"
+
+
+def _extract_proxy_secret(settings: Settings | None) -> str | None:
+    if settings is None or settings.proxy_shared_secret is None:
+        return None
+    secret = settings.proxy_shared_secret.get_secret_value().strip()
+    return secret or None
 
 
 def create_app(
@@ -23,8 +32,11 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         owns_engine = engine is None
         runtime_engine = engine
+        if settings is not None:
+            application.state.proxy_shared_secret = _extract_proxy_secret(settings)
         if runtime_engine is None:
             runtime_settings = settings if settings is not None else load_settings()
+            application.state.proxy_shared_secret = _extract_proxy_secret(runtime_settings)
             runtime_engine = create_db_engine(
                 runtime_settings.database_url.get_secret_value().strip(),
                 disable_prepared_statements=runtime_settings.db_disable_prepared_statements,
@@ -35,12 +47,40 @@ def create_app(
             yield
         finally:
             application.state.engine = None
+            if settings is None:
+                application.state.proxy_shared_secret = None
             if owns_engine:
                 runtime_engine.dispose()
 
     application = FastAPI(title="Licentra API", lifespan=lifespan)
+    application.state.proxy_shared_secret = _extract_proxy_secret(settings)
 
-    @application.get("/api/v1/healthz")
+    @application.middleware("http")
+    async def proxy_auth_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        # Never trust client-supplied forwarded IP headers before secret verification.
+        request.state.client_ip = None
+
+        if request.method == "GET" and request.url.path == _PUBLIC_HEALTH_PATH:
+            return await call_next(request)
+
+        expected_secret: str | None = getattr(application.state, "proxy_shared_secret", None)
+        if expected_secret is not None:
+            provided_secret = request.headers.get("x-proxy-secret")
+            if provided_secret is None or not hmac.compare_digest(
+                provided_secret.encode("utf-8"),
+                expected_secret.encode("utf-8"),
+            ):
+                return JSONResponse(status_code=403, content={"error": "forbidden"})
+
+            raw_client_ip = request.headers.get("x-client-ip", "").strip()
+            request.state.client_ip = raw_client_ip or None
+
+        return await call_next(request)
+
+    @application.get(_PUBLIC_HEALTH_PATH)
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 

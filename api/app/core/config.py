@@ -54,6 +54,7 @@ class Settings(BaseSettings):
 
     database_url: SecretStr
     db_disable_prepared_statements: bool = False
+    proxy_shared_secret: SecretStr | None = None
 
     ai_provider: AiProvider = "disabled"
     gemini_api_key: SecretStr | None = None
@@ -78,6 +79,14 @@ class Settings(BaseSettings):
         has_gemini_key = bool(
             self.gemini_api_key and self.gemini_api_key.get_secret_value().strip()
         )
+        raw_proxy_secret = (
+            self.proxy_shared_secret.get_secret_value()
+            if self.proxy_shared_secret is not None
+            else None
+        )
+        if raw_proxy_secret is not None and raw_proxy_secret != "" and not raw_proxy_secret.strip():
+            raise ValueError("PROXY_SHARED_SECRET must not be whitespace-only.")
+        has_proxy_secret = bool(raw_proxy_secret and raw_proxy_secret.strip())
 
         if self.deployment_profile == "demo":
             if not self.demo_enabled:
@@ -90,6 +99,10 @@ class Settings(BaseSettings):
                 raise ValueError("AI_PROVIDER must be fixture when DEPLOYMENT_PROFILE=demo.")
             if has_gemini_key:
                 raise ValueError("GEMINI_API_KEY must not be set when DEPLOYMENT_PROFILE=demo.")
+            if not has_proxy_secret:
+                raise ValueError(
+                    "PROXY_SHARED_SECRET must be set and non-empty when DEPLOYMENT_PROFILE=demo."
+                )
         elif self.deployment_profile == "full":
             if self.demo_enabled:
                 raise ValueError("DEMO_ENABLED must be false when DEPLOYMENT_PROFILE=full.")
@@ -98,6 +111,10 @@ class Settings(BaseSettings):
             if self.ai_provider not in {"gemini", "disabled"}:
                 raise ValueError(
                     "AI_PROVIDER must be gemini or disabled when DEPLOYMENT_PROFILE=full."
+                )
+            if not has_proxy_secret:
+                raise ValueError(
+                    "PROXY_SHARED_SECRET must be set and non-empty when DEPLOYMENT_PROFILE=full."
                 )
         else:
             if self.demo_enabled:
