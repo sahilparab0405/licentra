@@ -1,12 +1,16 @@
 name: CI
 
-# Permanent ₹0 policy: authoritative verification runs locally (see
-# docs/decisions/0001-zero-cost-local-verification.md). Disable GitHub Actions
-# at the repository level so zero hosted compute is consumed. This workflow is
-# retained as a manual reference only; Render and Cloudflare Pages deploy
-# independently via their native Git integrations.
+# Public repository (₹0): uses standard GitHub-hosted `ubuntu-latest` runners
+# only (free under GitHub's current policy; no paid fallback or payment method
+# is permitted — if GitHub's terms change, stop and reassess rather than incur
+# charges). No secrets, no Neon connection. Trigger remains manual
+# (`workflow_dispatch`) until CI is verified green; Render and Cloudflare Pages
+# deploy independently via native Git integrations.
 on:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   api:
@@ -60,6 +64,46 @@ jobs:
         run: |
           test -z "${MIGRATION_DATABASE_URL+x}"
           uv run pytest -v
+      - name: Build production Docker image
+        working-directory: .
+        run: docker build -t licentra-api:ci ./api
+      - name: Smoke-check production Docker image (no DB, no secrets)
+        working-directory: .
+        run: |
+          set -eu
+          image_user="$(docker image inspect --format '{{.Config.User}}' licentra-api:ci)"
+          test -n "${image_user}"
+          test "${image_user}" != "root"
+          test "${image_user}" != "0"
+
+          image_cmd="$(docker image inspect --format '{{json .Config.Cmd}}' licentra-api:ci)"
+          printf '%s\n' "${image_cmd}" | grep -q 'app.main:app'
+          printf '%s\n' "${image_cmd}" | grep -q '0.0.0.0'
+          printf '%s\n' "${image_cmd}" | grep -qF '${PORT:-10000}'
+          printf '%s\n' "${image_cmd}" | grep -qE -- '--workers[ =]1([^0-9]|$)'
+          if printf '%s\n' "${image_cmd}" | grep -qE -- '--proxy-headers|--reload'; then
+            echo "Disallowed uvicorn flag found in image CMD"
+            exit 1
+          fi
+
+          # Ensure no sensitive environment variables are baked into image config
+          image_env="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' licentra-api:ci)"
+          if printf '%s\n' "${image_env}" | grep -qiE '^(MIGRATION_DATABASE_URL|DATABASE_URL|TEST_DATABASE_URL|TEST_ADMIN_DATABASE_URL|PROXY_SHARED_SECRET|MAINTENANCE_SECRET|GEMINI_API_KEY|SECRET_KEY|POSTGRES_PASSWORD|LICENTRA_OWNER_PASSWORD|LICENTRA_APP_PASSWORD|S3_ACCESS_KEY_ID|S3_SECRET_ACCESS_KEY)='; then
+            echo "Sensitive environment variable key found in image config"
+            exit 1
+          fi
+
+          # Verify non-root execution, excluded files, and app.main import without DB/secrets
+          docker run --rm --entrypoint sh licentra-api:ci -c '
+            set -eu
+            test "$(id -u)" -ne 0
+            test -f /app/app/main.py
+            test ! -e /app/tests
+            test ! -e /app/alembic
+            test ! -e /app/alembic.ini
+            test -z "$(find /app -name ".env*" -print -quit)"
+            python -c "import app.main; assert app.main.app.title == \"Licentra API\""
+          '
 
   web:
     runs-on: ubuntu-latest

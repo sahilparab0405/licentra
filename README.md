@@ -7,16 +7,17 @@ Creator usage-rights management platform. Spec: [docs/blueprint.md](docs/bluepri
 ## Current status
 
 Task **T01** (repository, tooling, `AGENTS.md`, CI) and **T02** (database foundation, role bootstrap, typed config, startup role-safety check, `/api/v1/readyz`, Alembic scaffold) are complete (`eb7f50f`).
-**T03-A** through **T03-E** (backend proxy auth, `api/Dockerfile`, Cloudflare Pages `/api/*` proxy, `ServerWakeNotice`, and permanent ₹0 local-verification policy) are implemented locally; external deployment (separate Neon Free stop gate, Render Free, Cloudflare Pages Free) is pending.
+**T03-A** through **T03-E** (backend proxy auth, `api/Dockerfile`, Cloudflare Pages `/api/*` proxy, `ServerWakeNotice`, and CI hardening + Docker verification) are implemented; external deployment (Neon role-compatibility probe, Render Free, Cloudflare Pages Free) is pending.
 `app.seed` is deferred until domain tables and seed specs exist.
 
-## Permanent ₹0 verification policy
+## Verification & ₹0 CI policy
 
-To avoid depending on depletable hosted GitHub Actions compute allowances, authoritative verification runs **locally** on Windows (see [ADR 0001](docs/decisions/0001-zero-cost-local-verification.md)).
+Licentra is a **public** GitHub repository running on standard GitHub-hosted `ubuntu-latest` runners only (zero repository secrets, zero connection to Neon). Standard GitHub-hosted runners for public repositories are free under GitHub's current policy. No paid fallback or payment method is permitted. If GitHub's terms change, stop and reassess rather than incur charges.
 
-- GitHub Actions is disabled at the repository level, and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) is restricted to `workflow_dispatch:` only as a manual reference recipe.
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) uses `permissions: contents: read`, remains manually triggered (`workflow_dispatch:`) until verified green, and runs backend quality + PostgreSQL 17 integration tests, Docker build + smoke checks, and frontend/Functions checks.
+- **ADR note:** [ADR 0001](docs/decisions/0001-zero-cost-local-verification.md) records the earlier private-repo local-only decision and is retained unchanged pending approval of a superseding ADR for the public-repo CI setup.
 - **Render Free** and **Cloudflare Pages Free** deploy independently through their native Git integrations (do not gate Render auto-deploy on CI checks).
-- **Pre-deployment stop gates:** verify Render has no payment method attached and cannot generate billable overage; verify a separate Neon Free `licentra` project (never CrewSync's DB) passes `scripts/bootstrap_roles.sql` and runtime-role checks without upgrading or weakening T02 security checks.
+- **Pre-deployment stop gates:** verify Render has no payment method attached and cannot generate billable overage; verify the separate Neon Free `licentra` project passes `scripts/bootstrap_roles.sql` and runtime-role checks without upgrading or weakening T02 security checks.
 
 ## Prerequisites
 
@@ -75,7 +76,7 @@ Endpoints:
 
 ## Checks
 
-Run these commands locally before every approved commit/push (they also match the manual reference in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+Run these commands locally before every approved commit/push (they match [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which also runs Docker build + smoke checks on `ubuntu-latest`):
 
 ```powershell
 # Backend (from api/)
