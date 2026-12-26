@@ -6,7 +6,7 @@ Spec: [blueprint.md](blueprint.md) (Version 2.0, 25 December 2026).
 
 | Milestone | Status | Notes |
 | --- | --- | --- |
-| M0 Skeleton | In progress | T01–T02 verified (`eb7f50f`); T03 committed (`855aeb2`); public-repo CI hardening + Docker smoke checks added locally (not yet pushed/run); Render/Neon/Cloudflare live checks remaining |
+| M0 Skeleton | In progress | T01–T02 verified (`eb7f50f`); T03 committed (`855aeb2`); `M0-2` complete via remote CI (`cfcd5bb`, run `51910438171`); Render/Neon/Cloudflare live checks remaining |
 | M1–M7 | Not started | — |
 
 ## Acceptance criteria
@@ -14,7 +14,7 @@ Spec: [blueprint.md](blueprint.md) (Version 2.0, 25 December 2026).
 | ID | Status | Evidence |
 | --- | --- | --- |
 | M0-1 | **PARTIAL** | T01 layout/lockfiles + T02 `docker-compose.yml`, `scripts/bootstrap_roles.sql`, `scripts/init_db.sh`, and Alembic scaffold are verified in CI (`eb7f50f`). `python -m app.seed` is deferred until domain tables and seed specs exist. |
-| M0-2 | **In progress (public-repo CI hardened locally; remote run pending)** | Licentra is now a public GitHub repository with Actions enabled on standard `ubuntu-latest` runners. Standard GitHub-hosted runners for public repositories are free under GitHub's current policy; no paid fallback or payment method is permitted (if GitHub's terms change, stop and reassess rather than incur charges). `ci.yml` keeps `workflow_dispatch:` only, adds `permissions: contents: read`, and adds Docker build + smoke checks to `api`. Local checks pass (`67` API passed, `15` PG17 deselected; `33` web passed, `build` passed). Remote Actions run for the updated workflow has **not** yet executed. *(Historical: `eb7f50f` passed 56/56 incl. 15 PG17 tests.)* |
+| M0-2 | **COMPLETE (verified in remote CI — `cfcd5bb`, run `51910438171`)** | Public-repo GitHub Actions `CI #2` (run ID `51910438171`, `workflow_dispatch`, commit `cfcd5bbf1119ccc2c4f32866643f7f37fe44fd29`, user-supplied result) succeeded on `ubuntu-latest` (`1m` total: `api` `44s`, `web` `16s`): backend **82/82 passed** (incl. 15 PG17 integration tests; `MIGRATION_DATABASE_URL` absent during `pytest`), Ruff/format/mypy passed, Docker build + smoke checks passed, and frontend **33/33 passed** across 3 files with lint/typechecks/build passed. Policy documented in [ADR 0002](decisions/0002-public-repo-github-actions-ci.md) (superseding only ADR 0001's disablement clause). |
 | M0-3 | **In progress** | T03 foundation pushed at `855aeb2`; Gate 0b portable `psql 17.12` complete; Neon Free `licentra` PG17 Singapore created (Gate 2 probe pending); Render Free, Cloudflare Pages Free, `workerd` `Set-Cookie` test, and live cold-start check remain. |
 | M0-4 | **PASS (verified in CI for `eb7f50f`)** | All 15 `@pytest.mark.postgres` tests in `api/tests/test_db_role_safety.py` passed against `pgvector/pgvector:pg17` in GitHub Actions CI for commit `eb7f50f` (0 skipped). |
 
@@ -134,10 +134,10 @@ Spec: [blueprint.md](blueprint.md) (Version 2.0, 25 December 2026).
 
 ### T03-E (update) — Public-repo CI hardening & Docker verification (2026-12-26)
 
-- **Context:** Licentra is now a **public** GitHub repository with GitHub Actions enabled on standard `ubuntu-latest` runners. Standard GitHub-hosted runners for public repositories are free under GitHub's current policy. No paid fallback or payment method is permitted. If GitHub's terms change, stop and reassess rather than incur charges. Prior ADR 0001 is retained unchanged pending approval of a proposed superseding ADR (`0002`).
+- **Context:** Licentra is now a **public** GitHub repository with GitHub Actions enabled on standard `ubuntu-latest` runners. Standard GitHub-hosted runners for public repositories are free under GitHub's current policy. No paid fallback or payment method is permitted. If GitHub's terms change, stop and reassess rather than incur charges. See [ADR 0002](decisions/0002-public-repo-github-actions-ci.md) (superseding only ADR 0001's disablement clause; [ADR 0001](decisions/0001-zero-cost-local-verification.md) remains unchanged).
 - **Scope completed (3 files only):**
   - `.github/workflows/ci.yml`: kept `workflow_dispatch:` as sole trigger; added `permissions: contents: read`; preserved all `api` (PostgreSQL 17, step-scoped `MIGRATION_DATABASE_URL`, Ruff, format, mypy, pytest) and `web` (Node 24, `npm ci`, lint, typecheck, `typecheck:functions`, `typecheck:tests`, test, build) steps; confirmed both jobs run on `ubuntu-latest`; appended `docker build -t licentra-api:ci ./api` and secret-free Docker smoke checks (`Config.User` non-root, `Config.Cmd` single-worker/`--workers[ =]1([^0-9]|$)`/`-F '${PORT:-10000}'`/0.0.0.0 and no `--proxy-headers`/`--reload`, case-insensitive check for sensitive keys in `Config.Env`, `id -u != 0`, `/app/app/main.py` present, `/app/tests`/`/app/alembic`/`/app/alembic.ini`/any nested `.env*` absent, `import app.main` succeeds without DB/secrets).
-  - `README.md`: updated current status and verification section for public-repo `ubuntu-latest` CI (still `workflow_dispatch`-only until verified green) and noted ADR 0001 is retained unchanged pending superseding ADR approval.
+  - `README.md`: updated current status and verification section for public-repo `ubuntu-latest` CI (still `workflow_dispatch`-only) and referenced [ADR 0002](decisions/0002-public-repo-github-actions-ci.md).
   - `docs/progress.md`: updated `M0-2`/`M0-3` honestly (CI **not** claimed green until a real run succeeds) and recorded fresh local check results.
 - **Verified checks (local, Windows):**
   - Backend (`api/`): `uv sync --frozen` (42 packages, 251ms), `uv run ruff check .` (pass), `uv run ruff format --check .` (24 files formatted), `uv run mypy app tests alembic` (no issues in 24 source files), `uv run pytest -v -m "not postgres"` (**67 passed**, 15 deselected, 1 `StarletteDeprecationWarning` on `httpx` vs `httpx2`, `2.45s`), `uv run pytest --collect-only -q -m postgres` (`15/82` collected, `1.51s`).
@@ -148,3 +148,20 @@ Spec: [blueprint.md](blueprint.md) (Version 2.0, 25 December 2026).
   - `uv run pytest -m postgres` (15 tests): **PostgreSQL Server is not installed locally** (`PG_SERVICES=NONE`; Gate 0b installed portable `psql 17.12` CLI only); will run in `ci.yml` on `ubuntu-latest` after approved publication and manual trigger.
   - GitHub Actions: intentionally **not** triggered in this task.
 - **Unchanged:** `docs/blueprint.md`, `AGENTS.md`, `docs/decisions/0001-zero-cost-local-verification.md`, `api/Dockerfile`, `api/.dockerignore`, `api/app/*`, `api/tests/*`, `web/*`, `scripts/*`, `docker-compose.yml`. No staging, commit, push, deployment, or cloud action performed.
+
+### T03-E (remote verification) — First successful public-repo CI run (2026-12-26)
+
+- **Source of evidence:** User-supplied GitHub Actions result (distinct from local Windows checks above).
+- **Run details:**
+  - Repository: `sahilparab0405/licentra` · Branch: `main`
+  - Commit: `cfcd5bbf1119ccc2c4f32866643f7f37fe44fd29` (`cfcd5bb`)
+  - Workflow: `CI #2` · Run ID: `51910438171` · Trigger: `workflow_dispatch` (manual)
+  - Overall result: **Success** (`1m` total — `api` job: Success in `44s`; `web` job: Success in `16s`)
+- **Remote CI checks passed:**
+  - Backend (`api`, `ubuntu-latest`): Ruff lint & format, `mypy app tests alembic`, `MIGRATION_DATABASE_URL` verified absent during `pytest`, **82 passed, 0 failed** (including all **15** PostgreSQL 17 integration tests).
+  - Docker (`api`, `ubuntu-latest`): production image build (`licentra-api:ci`) passed; smoke checks passed (non-root execution, single-worker startup command, sensitive environment configuration, excluded files, and `app.main` import without DB credentials or secrets).
+  - Frontend (`web`, `ubuntu-latest`): ESLint, all TypeScript checks (`typecheck`, `typecheck:functions`, `typecheck:tests`), **33 passed across 3 files**, and production Vite build passed.
+- **Informational follow-ups (non-blocking):**
+  - Starlette `httpx` deprecation warning in `starlette.testclient`.
+  - GitHub Actions Node.js 20 deprecation warnings on existing workflow action versions.
+- **Outstanding:** `M0-3` (Render Free, Neon Gate 2 probe, Cloudflare Pages Free, `workerd` multi-`Set-Cookie` test, live cold-start check) and `M0-4` remain **not** marked complete in this update.

@@ -7,15 +7,16 @@ Creator usage-rights management platform. Spec: [docs/blueprint.md](docs/bluepri
 ## Current status
 
 Task **T01** (repository, tooling, `AGENTS.md`, CI) and **T02** (database foundation, role bootstrap, typed config, startup role-safety check, `/api/v1/readyz`, Alembic scaffold) are complete (`eb7f50f`).
-**T03-A** through **T03-E** (backend proxy auth, `api/Dockerfile`, Cloudflare Pages `/api/*` proxy, `ServerWakeNotice`, and CI hardening + Docker verification) are implemented; external deployment (Neon role-compatibility probe, Render Free, Cloudflare Pages Free) is pending.
+**T03-A** through **T03-E** (backend proxy auth, `api/Dockerfile`, Cloudflare Pages `/api/*` proxy, `ServerWakeNotice`, CI hardening + Docker verification, and first green public-repo CI run) are implemented; **Licentra is not yet deployed or publicly usable** — external deployment (Neon role-compatibility probe, Render Free, Cloudflare Pages Free) is pending.
 `app.seed` is deferred until domain tables and seed specs exist.
 
 ## Verification & ₹0 CI policy
 
 Licentra is a **public** GitHub repository running on standard GitHub-hosted `ubuntu-latest` runners only (zero repository secrets, zero connection to Neon). Standard GitHub-hosted runners for public repositories are free under GitHub's current policy. No paid fallback or payment method is permitted. If GitHub's terms change, stop and reassess rather than incur charges.
 
-- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) uses `permissions: contents: read`, remains manually triggered (`workflow_dispatch:`) until verified green, and runs backend quality + PostgreSQL 17 integration tests, Docker build + smoke checks, and frontend/Functions checks.
-- **ADR note:** [ADR 0001](docs/decisions/0001-zero-cost-local-verification.md) records the earlier private-repo local-only decision and is retained unchanged pending approval of a superseding ADR for the public-repo CI setup.
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) uses `permissions: contents: read`, remains manually triggered (`workflow_dispatch:`), and runs backend quality + PostgreSQL 17 integration tests, Docker build + smoke checks, and frontend/Functions checks.
+- **First successful remote CI run:** `CI #2` (run ID `51910438171`, commit `cfcd5bb`, `workflow_dispatch`) passed on `ubuntu-latest` (`1m` total) — backend **82/82** (incl. 15 PG17 integration tests), Docker build + smoke checks, and frontend **33/33** across 3 files.
+- **ADRs:** See [ADR 0002](docs/decisions/0002-public-repo-github-actions-ci.md) (supersedes only the Actions-disablement decision in [ADR 0001](docs/decisions/0001-zero-cost-local-verification.md); ADR 0001 remains unchanged).
 - **Render Free** and **Cloudflare Pages Free** deploy independently through their native Git integrations (do not gate Render auto-deploy on CI checks).
 - **Pre-deployment stop gates:** verify Render has no payment method attached and cannot generate billable overage; verify the separate Neon Free `licentra` project passes `scripts/bootstrap_roles.sql` and runtime-role checks without upgrading or weakening T02 security checks.
 
