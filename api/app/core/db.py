@@ -2,6 +2,12 @@ from typing import Any
 
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import DeclarativeBase
+
+
+class Base(DeclarativeBase):
+    """Shared SQLAlchemy declarative base for Licentra ORM models."""
+
 
 _ROLE_IDENTITY_SQL = text("SELECT current_user AS current_user, session_user AS session_user")
 

@@ -8,6 +8,7 @@ from sqlalchemy import Engine
 
 from app.core.config import Settings, load_settings
 from app.core.db import check_db_ready, create_db_engine, verify_runtime_role
+from app.core.errors import register_error_handlers
 
 StartupCheck = Callable[[Engine], None]
 _PUBLIC_HEALTH_PATH = "/api/v1/healthz"
@@ -54,6 +55,7 @@ def create_app(
 
     application = FastAPI(title="Licentra API", lifespan=lifespan)
     application.state.proxy_shared_secret = _extract_proxy_secret(settings)
+    register_error_handlers(application)
 
     @application.middleware("http")
     async def proxy_auth_middleware(

@@ -11,6 +11,7 @@ from app.main import create_app
 
 _DB_URL = "postgresql+psycopg://licentra_app:pw@127.0.0.1:5432/licentra"
 _PROXY_SECRET = "s3cr3t-proxy-token-value"
+_SECRET_KEY = "test-signing-secret-key-at-least-32-chars"
 
 
 def _make_protected_app(*, proxy_secret: str | None = _PROXY_SECRET) -> FastAPI:
@@ -22,6 +23,7 @@ def _make_protected_app(*, proxy_secret: str | None = _PROXY_SECRET) -> FastAPI:
         registration_enabled=not bool(proxy_secret),
         ai_provider="fixture" if proxy_secret else "disabled",
         proxy_shared_secret=proxy_secret,  # type: ignore[arg-type]
+        secret_key=_SECRET_KEY if proxy_secret else None,  # type: ignore[arg-type]
     )
     fake_engine = MagicMock(spec=Engine)
     app = create_app(settings=settings, engine=fake_engine, startup_check=lambda _eng: None)

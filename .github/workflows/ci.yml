@@ -55,7 +55,10 @@ jobs:
       - name: Run Alembic migrations (MIGRATION_DATABASE_URL scoped to this step only)
         env:
           MIGRATION_DATABASE_URL: postgresql+psycopg://licentra_owner:ci_owner_password@127.0.0.1:5432/licentra_test
-        run: uv run alembic upgrade head
+        run: |
+          uv run alembic upgrade head
+          uv run alembic downgrade base
+          uv run alembic upgrade head
       - name: Run pytest (MIGRATION_DATABASE_URL absent)
         env:
           DATABASE_URL: postgresql+psycopg://licentra_app:ci_app_password@127.0.0.1:5432/licentra_test

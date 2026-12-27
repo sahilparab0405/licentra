@@ -54,4 +54,5 @@ REVOKE ALL ON SCHEMA public FROM PUBLIC;
 ALTER SCHEMA public OWNER TO licentra_owner;
 
 SELECT format('GRANT CONNECT ON DATABASE %I TO licentra_owner, licentra_app', :'db_name') \gexec
+CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA public;
 GRANT USAGE ON SCHEMA public TO licentra_app;

@@ -9,6 +9,7 @@ from app.core.db import create_db_engine
 
 _VALID_DB_URL = "postgresql+psycopg://licentra_app:secret_pw@127.0.0.1:5432/licentra"
 _VALID_PROXY_SECRET = "test-proxy-shared-secret"
+_VALID_SECRET_KEY = "test-signing-secret-key-at-least-32-chars"
 
 
 def test_local_profile_defaults_valid(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -29,10 +30,12 @@ def test_demo_profile_valid_with_fixture_provider(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("REGISTRATION_ENABLED", "false")
     monkeypatch.setenv("AI_PROVIDER", "fixture")
     monkeypatch.setenv("PROXY_SHARED_SECRET", _VALID_PROXY_SECRET)
+    monkeypatch.setenv("SECRET_KEY", _VALID_SECRET_KEY)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     settings = load_settings(env_file=None)
     assert settings.deployment_profile == "demo"
     assert _VALID_PROXY_SECRET not in repr(settings)
+    assert _VALID_SECRET_KEY not in repr(settings)
 
 
 @pytest.mark.parametrize(
@@ -47,6 +50,10 @@ def test_demo_profile_valid_with_fixture_provider(monkeypatch: pytest.MonkeyPatc
         {"proxy_shared_secret": None},
         {"proxy_shared_secret": ""},
         {"proxy_shared_secret": "   "},
+        {"secret_key": None},
+        {"secret_key": ""},
+        {"secret_key": "   "},
+        {"secret_key": "too-short-secret"},
     ],
 )
 def test_demo_profile_rejects_unsafe_flags(overrides: dict[str, object]) -> None:
@@ -58,6 +65,7 @@ def test_demo_profile_rejects_unsafe_flags(overrides: dict[str, object]) -> None
         "registration_enabled": False,
         "ai_provider": "fixture",
         "proxy_shared_secret": _VALID_PROXY_SECRET,
+        "secret_key": _VALID_SECRET_KEY,
     }
     kwargs.update(overrides)
     with pytest.raises(ValidationError):
@@ -73,9 +81,11 @@ def test_full_profile_validation() -> None:
         registration_enabled=False,
         ai_provider="disabled",
         proxy_shared_secret=_VALID_PROXY_SECRET,  # type: ignore[arg-type]
+        secret_key=_VALID_SECRET_KEY,  # type: ignore[arg-type]
     )
     assert valid.deployment_profile == "full"
     assert _VALID_PROXY_SECRET not in repr(valid)
+    assert _VALID_SECRET_KEY not in repr(valid)
 
     with pytest.raises(ValidationError):
         Settings(
@@ -86,6 +96,7 @@ def test_full_profile_validation() -> None:
             registration_enabled=True,
             ai_provider="gemini",
             proxy_shared_secret=_VALID_PROXY_SECRET,  # type: ignore[arg-type]
+            secret_key=_VALID_SECRET_KEY,  # type: ignore[arg-type]
         )
 
     with pytest.raises(ValidationError):
@@ -97,6 +108,7 @@ def test_full_profile_validation() -> None:
             registration_enabled=True,
             ai_provider="fixture",
             proxy_shared_secret=_VALID_PROXY_SECRET,  # type: ignore[arg-type]
+            secret_key=_VALID_SECRET_KEY,  # type: ignore[arg-type]
         )
 
 
@@ -111,8 +123,74 @@ def test_full_profile_requires_non_empty_proxy_secret(bad_secret: str | None) ->
             registration_enabled=True,
             ai_provider="disabled",
             proxy_shared_secret=bad_secret,  # type: ignore[arg-type]
+            secret_key=_VALID_SECRET_KEY,  # type: ignore[arg-type]
         )
     assert "PROXY_SHARED_SECRET" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("bad_key", [None, "", "   ", "short-key"])
+def test_full_profile_requires_strong_secret_key(bad_key: str | None) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(
+            database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+            deployment_profile="full",
+            demo_enabled=False,
+            uploads_enabled=True,
+            registration_enabled=True,
+            ai_provider="disabled",
+            proxy_shared_secret=_VALID_PROXY_SECRET,  # type: ignore[arg-type]
+            secret_key=bad_key,  # type: ignore[arg-type]
+        )
+    assert "SECRET_KEY" in str(exc_info.value)
+    if bad_key and bad_key.strip():
+        assert bad_key not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("bad_key", ["   \t  ", "too-short-local-key"])
+def test_local_profile_rejects_invalid_secret_key_when_set(bad_key: str) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(
+            database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+            deployment_profile="local",
+            secret_key=bad_key,  # type: ignore[arg-type]
+        )
+    assert "SECRET_KEY" in str(exc_info.value)
+    if bad_key.strip():
+        assert bad_key not in str(exc_info.value)
+
+
+def test_secret_key_32_char_boundary_and_redaction() -> None:
+    boundary_key = "k" * 32
+    padded_key = f"  {boundary_key}  "
+
+    demo_settings = Settings(
+        database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+        deployment_profile="demo",
+        demo_enabled=True,
+        uploads_enabled=False,
+        registration_enabled=False,
+        ai_provider="fixture",
+        proxy_shared_secret=_VALID_PROXY_SECRET,  # type: ignore[arg-type]
+        secret_key=boundary_key,  # type: ignore[arg-type]
+    )
+    local_padded = Settings(
+        database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+        deployment_profile="local",
+        secret_key=padded_key,  # type: ignore[arg-type]
+    )
+    for cfg in (demo_settings, local_padded):
+        assert cfg.secret_key is not None
+        assert boundary_key not in repr(cfg)
+        assert boundary_key not in str(cfg)
+
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(
+            database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+            deployment_profile="local",
+            secret_key="k" * 31,  # type: ignore[arg-type]
+        )
+    assert "SECRET_KEY" in str(exc_info.value)
+    assert ("k" * 31) not in str(exc_info.value)
 
 
 @pytest.mark.parametrize("optional_secret", [None, ""])

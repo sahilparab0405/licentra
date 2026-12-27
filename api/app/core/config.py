@@ -10,6 +10,9 @@ DeploymentProfile = Literal["local", "demo", "full"]
 AiProvider = Literal["fixture", "gemini", "disabled"]
 
 MIGRATION_URL_ENV = "MIGRATION_DATABASE_URL"
+MIN_SECRET_KEY_LENGTH = 32
+DEMO_SESSION_TTL_SECONDS = 24 * 3600
+DEFAULT_SESSION_TTL_SECONDS = 7 * 24 * 3600
 _ENV_KEY_RE = re.compile(rf"^\s*(?:export\s+)?{MIGRATION_URL_ENV}\s*=", re.IGNORECASE)
 _REPO_ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
 
@@ -64,6 +67,16 @@ class Settings(BaseSettings):
     uploads_enabled: bool = True
     demo_enabled: bool = False
 
+    session_ttl_seconds: int | None = None
+
+    @property
+    def effective_session_ttl_seconds(self) -> int:
+        if self.session_ttl_seconds is not None:
+            return self.session_ttl_seconds
+        if self.deployment_profile == "demo":
+            return DEMO_SESSION_TTL_SECONDS
+        return DEFAULT_SESSION_TTL_SECONDS
+
     @model_validator(mode="after")
     def validate_invariants(self) -> "Settings":
         if _environ_has_key_ci(MIGRATION_URL_ENV):
@@ -88,6 +101,14 @@ class Settings(BaseSettings):
             raise ValueError("PROXY_SHARED_SECRET must not be whitespace-only.")
         has_proxy_secret = bool(raw_proxy_secret and raw_proxy_secret.strip())
 
+        raw_secret_key = self.secret_key.get_secret_value() if self.secret_key is not None else None
+        if raw_secret_key is not None and raw_secret_key != "" and not raw_secret_key.strip():
+            raise ValueError("SECRET_KEY must not be whitespace-only.")
+        secret_key_value = raw_secret_key.strip() if raw_secret_key else ""
+        if secret_key_value and len(secret_key_value) < MIN_SECRET_KEY_LENGTH:
+            raise ValueError(f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters.")
+        has_secret_key = bool(secret_key_value)
+
         if self.deployment_profile == "demo":
             if not self.demo_enabled:
                 raise ValueError("DEMO_ENABLED must be true when DEPLOYMENT_PROFILE=demo.")
@@ -103,6 +124,11 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "PROXY_SHARED_SECRET must be set and non-empty when DEPLOYMENT_PROFILE=demo."
                 )
+            if not has_secret_key:
+                raise ValueError(
+                    f"SECRET_KEY must be set and at least {MIN_SECRET_KEY_LENGTH} characters "
+                    "when DEPLOYMENT_PROFILE=demo."
+                )
         elif self.deployment_profile == "full":
             if self.demo_enabled:
                 raise ValueError("DEMO_ENABLED must be false when DEPLOYMENT_PROFILE=full.")
@@ -116,9 +142,26 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "PROXY_SHARED_SECRET must be set and non-empty when DEPLOYMENT_PROFILE=full."
                 )
+            if not has_secret_key:
+                raise ValueError(
+                    f"SECRET_KEY must be set and at least {MIN_SECRET_KEY_LENGTH} characters "
+                    "when DEPLOYMENT_PROFILE=full."
+                )
         else:
             if self.demo_enabled:
                 raise ValueError("DEMO_ENABLED must be false when DEPLOYMENT_PROFILE=local.")
+
+        if self.session_ttl_seconds is not None:
+            if self.session_ttl_seconds < 60:
+                raise ValueError("SESSION_TTL_SECONDS must be at least 60 seconds.")
+            if (
+                self.deployment_profile == "demo"
+                and self.session_ttl_seconds > DEMO_SESSION_TTL_SECONDS
+            ):
+                raise ValueError(
+                    f"SESSION_TTL_SECONDS must not exceed {DEMO_SESSION_TTL_SECONDS} seconds "
+                    "when DEPLOYMENT_PROFILE=demo."
+                )
 
         return self
 
