@@ -73,7 +73,7 @@ def test_full_auth_lifecycle_and_rate_limit_on_postgres() -> None:
     try:
         with (
             patch("app.modules.identity.service._utc_now", return_value=fixed_now),
-            TestClient(app) as client,  # type: ignore[arg-type]
+            TestClient(app, base_url=_ORIGIN) as client,  # type: ignore[arg-type]
         ):
             # 1. Register
             reg = client.post(
