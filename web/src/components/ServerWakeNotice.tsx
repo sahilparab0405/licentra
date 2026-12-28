@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   MAX_ATTEMPTS,
@@ -11,11 +11,22 @@ import {
 
 type WakeStatus = "checking" | "ready" | "exhausted";
 
-export function ServerWakeNotice() {
+interface ServerWakeNoticeProps {
+  onReady?: () => void;
+}
+
+export function ServerWakeNotice({ onReady }: ServerWakeNoticeProps = {}) {
   const [cycle, setCycle] = useState(0);
   const [status, setStatus] = useState<WakeStatus>("checking");
   const [showNotice, setShowNotice] = useState(false);
   const [attempt, setAttempt] = useState(1);
+
+  const onReadyRef = useRef(onReady);
+  const hasNotifiedReadyRef = useRef(false);
+
+  useEffect(() => {
+    onReadyRef.current = onReady;
+  }, [onReady]);
 
   useEffect(() => {
     let cancelled = false;
@@ -89,6 +100,10 @@ export function ServerWakeNotice() {
         clearTimers();
         setShowNotice(false);
         setStatus("ready");
+        if (!hasNotifiedReadyRef.current) {
+          hasNotifiedReadyRef.current = true;
+          onReadyRef.current?.();
+        }
         return;
       }
 

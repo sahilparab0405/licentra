@@ -243,4 +243,51 @@ describe("ServerWakeNotice", () => {
     expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
+
+  it("invokes onReady once when initial health check succeeds and never repeats", async () => {
+    const onReady = vi.fn();
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(okResponse());
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { rerender } = render(<ServerWakeNotice onReady={onReady} />);
+    await flushMicrotasks();
+
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const nextOnReady = vi.fn();
+    rerender(<ServerWakeNotice onReady={nextOnReady} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(MAX_CYCLE_DURATION_MS);
+    });
+
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(nextOnReady).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("invokes onReady once after a manual Retry recovers from an exhausted cycle", async () => {
+    const onReady = vi.fn();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => new Response("error", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<ServerWakeNotice onReady={onReady} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(MAX_CYCLE_DURATION_MS);
+    });
+    expect(onReady).not.toHaveBeenCalled();
+
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(okResponse());
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await flushMicrotasks();
+
+    expect(onReady).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(MAX_CYCLE_DURATION_MS);
+    });
+    expect(onReady).toHaveBeenCalledTimes(1);
+  });
 });
