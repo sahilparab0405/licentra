@@ -9,6 +9,7 @@ from sqlalchemy import Engine
 from app.core.config import Settings, load_settings
 from app.core.db import check_db_ready, create_db_engine, verify_runtime_role
 from app.core.errors import register_error_handlers
+from app.modules.identity.router import router as auth_router
 
 StartupCheck = Callable[[Engine], None]
 _PUBLIC_HEALTH_PATH = "/api/v1/healthz"
@@ -34,9 +35,11 @@ def create_app(
         owns_engine = engine is None
         runtime_engine = engine
         if settings is not None:
+            application.state.settings = settings
             application.state.proxy_shared_secret = _extract_proxy_secret(settings)
         if runtime_engine is None:
             runtime_settings = settings if settings is not None else load_settings()
+            application.state.settings = runtime_settings
             application.state.proxy_shared_secret = _extract_proxy_secret(runtime_settings)
             runtime_engine = create_db_engine(
                 runtime_settings.database_url.get_secret_value().strip(),
@@ -49,13 +52,16 @@ def create_app(
         finally:
             application.state.engine = None
             if settings is None:
+                application.state.settings = None
                 application.state.proxy_shared_secret = None
             if owns_engine:
                 runtime_engine.dispose()
 
     application = FastAPI(title="Licentra API", lifespan=lifespan)
+    application.state.settings = settings
     application.state.proxy_shared_secret = _extract_proxy_secret(settings)
     register_error_handlers(application)
+    application.include_router(auth_router)
 
     @application.middleware("http")
     async def proxy_auth_middleware(
