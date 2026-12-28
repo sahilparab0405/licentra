@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from fastapi import Request
 from sqlalchemy import Engine
 
@@ -10,7 +12,8 @@ from app.core.security import (
     is_origin_allowed,
 )
 from app.modules.identity import service
-from app.modules.identity.service import AuthenticatedSession
+from app.modules.identity.permissions import Action
+from app.modules.identity.service import ActiveOrgContext, AuthenticatedSession
 
 
 def get_runtime_settings(request: Request) -> Settings:
@@ -73,3 +76,27 @@ def require_csrf_auth(request: Request) -> AuthenticatedSession:
         header_token=request.headers.get(CSRF_HEADER_NAME),
     )
     return auth_session
+
+
+def get_active_org_context(request: Request) -> ActiveOrgContext:
+    engine = get_engine(request)
+    auth_session = require_auth(request)
+    return service.resolve_active_org_context(engine, auth_session)
+
+
+def require_org_permission(action: Action) -> Callable[[Request], ActiveOrgContext]:
+    def _dependency(request: Request) -> ActiveOrgContext:
+        engine = get_engine(request)
+        auth_session = require_auth(request)
+        return service.resolve_active_org_context(engine, auth_session, action)
+
+    return _dependency
+
+
+def require_csrf_org_permission(action: Action) -> Callable[[Request], ActiveOrgContext]:
+    def _dependency(request: Request) -> ActiveOrgContext:
+        engine = get_engine(request)
+        auth_session = require_csrf_auth(request)
+        return service.resolve_active_org_context(engine, auth_session, action)
+
+    return _dependency

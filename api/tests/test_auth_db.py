@@ -18,7 +18,7 @@ from app.core.security import (
     hash_token,
 )
 from app.main import create_app
-from app.modules.identity.models import Session, User
+from app.modules.identity.models import Membership, Organization, Session, User
 
 pytestmark = pytest.mark.postgres
 
@@ -70,6 +70,7 @@ def test_full_auth_lifecycle_and_rate_limit_on_postgres() -> None:
     rl_key = hash_rate_limit_key(_SECRET_KEY, "login", client_ip)
     fixed_now = datetime(2026, 12, 27, 12, 5, 0, tzinfo=UTC)
     user_id: uuid.UUID | None = None
+    org_id: uuid.UUID | None = None
     try:
         with (
             patch("app.modules.identity.service._utc_now", return_value=fixed_now),
@@ -82,12 +83,16 @@ def test_full_auth_lifecycle_and_rate_limit_on_postgres() -> None:
                 json={"email": email, "display_name": "Auth User", "password": _PW},
             )
             assert reg.status_code == 201
-            user_id = uuid.UUID(reg.json()["user"]["id"])
+            reg_body = reg.json()
+            user_id = uuid.UUID(reg_body["user"]["id"])
+            org_id = uuid.UUID(reg_body["active_org_id"])
+            assert reg_body["active_role"] == "owner"
+            assert reg_body["active_org"]["name"] == "Auth User's workspace"
             raw_session = client.cookies.get(SESSION_COOKIE_NAME)
             csrf = client.cookies.get(CSRF_COOKIE_NAME)
             assert raw_session is not None and csrf is not None
 
-            # Verify DB stores only hash (not raw token) and Argon2id hash.
+            # Verify DB stores only hash (not raw token), Argon2id hash, and default org/owner.
             with engine.connect() as conn:
                 stored_password_hash = conn.execute(
                     select(User.password_hash).where(User.id == user_id)
@@ -98,6 +103,17 @@ def test_full_auth_lifecycle_and_rate_limit_on_postgres() -> None:
                 ).scalar_one()
                 assert stored_token_hash == hash_token(raw_session)
                 assert stored_token_hash != raw_session
+                stored_active_org = conn.execute(
+                    select(Session.active_org_id).where(Session.user_id == user_id)
+                ).scalar_one()
+                assert stored_active_org == org_id
+                stored_role = conn.execute(
+                    select(Membership.role).where(
+                        Membership.org_id == org_id,
+                        Membership.user_id == user_id,
+                    )
+                ).scalar_one()
+                assert stored_role == "owner"
 
             # 2. Case-insensitive duplicate registration rejected
             dup = client.post(
@@ -171,6 +187,8 @@ def test_full_auth_lifecycle_and_rate_limit_on_postgres() -> None:
             assert int(limited.headers["retry-after"]) >= 1
     finally:
         with engine.begin() as conn:
+            if org_id is not None:
+                conn.execute(delete(Organization).where(Organization.id == org_id))
             if user_id is not None:
                 conn.execute(delete(User).where(User.id == user_id))
             conn.execute(delete(RateLimit).where(RateLimit.key_hash == rl_key))

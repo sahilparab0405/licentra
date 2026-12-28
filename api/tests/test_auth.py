@@ -130,7 +130,10 @@ def test_register_success_sets_secure_cookies_and_hides_secrets() -> None:
 
     with (
         patch("app.modules.identity.repository.create_user") as mock_create_user,
+        patch("app.modules.identity.repository.create_organization") as mock_create_org,
+        patch("app.modules.identity.repository.create_membership") as mock_create_mem,
         patch("app.modules.identity.repository.create_session", side_effect=fake_create_session),
+        patch("app.modules.identity.repository.update_session_active_org") as mock_set_org,
         TestClient(app) as client,
     ):
         res = client.post(
@@ -143,7 +146,12 @@ def test_register_success_sets_secure_cookies_and_hides_secrets() -> None:
     body = res.json()
     assert body["user"]["email"] == "alice@example.com"
     assert body["user"]["display_name"] == "Alice"
-    assert body["active_org_id"] is None
+    assert body["active_org_id"] is not None
+    assert body["active_role"] == "owner"
+    assert body["active_org"]["name"] == "Alice's workspace"
+    assert mock_create_org.call_count == 1
+    assert mock_create_mem.call_count == 1
+    assert mock_set_org.call_count == 1
     assert "password" not in res.text
     assert "password_hash" not in res.text
 
@@ -215,6 +223,8 @@ def test_register_unrelated_integrity_error_returns_safe_500() -> None:
     orig = _make_unique_violation("uq_sessions_token_hash")
     with (
         patch("app.modules.identity.repository.create_user"),
+        patch("app.modules.identity.repository.create_organization"),
+        patch("app.modules.identity.repository.create_membership"),
         patch(
             "app.modules.identity.repository.create_session",
             side_effect=IntegrityError("insert into sessions ...", {"secret": "db-detail"}, orig),
@@ -270,6 +280,7 @@ def test_demo_login_sets_24h_cookie_max_age() -> None:
             "app.modules.identity.service.consume_rate_limit", return_value=_allowed_rate_limit()
         ),
         patch("app.modules.identity.repository.get_user_by_email", return_value=user),
+        patch("app.modules.identity.repository.list_user_memberships", return_value=[]),
         patch("app.modules.identity.repository.create_session"),
         TestClient(app) as client,
     ):
@@ -344,6 +355,7 @@ def test_login_success_rehash_and_separate_rate_limit_transaction() -> None:
             "app.modules.identity.service.consume_rate_limit", return_value=_allowed_rate_limit()
         ),
         patch("app.modules.identity.repository.get_user_by_email", return_value=user),
+        patch("app.modules.identity.repository.list_user_memberships", return_value=[]),
         patch("app.modules.identity.service.needs_rehash", return_value=True),
         patch("app.modules.identity.repository.update_user_password_hash") as mock_rehash,
         patch("app.modules.identity.repository.create_session") as mock_session,
@@ -461,6 +473,7 @@ def test_me_and_logout_enforce_session_origin_and_csrf() -> None:
         patch(
             "app.modules.identity.repository.get_active_session_by_token_hash", return_value=record
         ),
+        patch("app.modules.identity.repository.list_user_memberships", return_value=[]),
         patch("app.modules.identity.repository.revoke_session") as mock_revoke,
         TestClient(app) as client,
     ):

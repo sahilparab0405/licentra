@@ -9,6 +9,7 @@ from sqlalchemy import Engine
 from app.core.config import Settings, load_settings
 from app.core.db import check_db_ready, create_db_engine, verify_runtime_role
 from app.core.errors import register_error_handlers
+from app.modules.identity.router import invites_router, members_router
 from app.modules.identity.router import router as auth_router
 
 StartupCheck = Callable[[Engine], None]
@@ -62,6 +63,8 @@ def create_app(
     application.state.proxy_shared_secret = _extract_proxy_secret(settings)
     register_error_handlers(application)
     application.include_router(auth_router)
+    application.include_router(members_router)
+    application.include_router(invites_router)
 
     @application.middleware("http")
     async def proxy_auth_middleware(

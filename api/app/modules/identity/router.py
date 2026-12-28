@@ -1,3 +1,4 @@
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response
@@ -13,17 +14,33 @@ from app.core.security import (
 )
 from app.modules.identity import service
 from app.modules.identity.dependencies import (
+    get_active_org_context,
     get_client_ip,
     get_engine,
     get_runtime_settings,
     require_allowed_origin,
     require_auth,
     require_csrf_auth,
+    require_csrf_org_permission,
 )
-from app.modules.identity.schemas import AuthSessionResponse, LoginRequest, RegisterRequest
-from app.modules.identity.service import AuthenticatedSession
+from app.modules.identity.permissions import Action
+from app.modules.identity.schemas import (
+    AcceptInviteRequest,
+    AddMemberRequest,
+    AuthSessionResponse,
+    CreateInviteRequest,
+    InviteCreatedResponse,
+    LoginRequest,
+    MemberResponse,
+    RegisterRequest,
+    SwitchOrgRequest,
+    UpdateMemberRoleRequest,
+)
+from app.modules.identity.service import ActiveOrgContext, AuthenticatedSession
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+members_router = APIRouter(prefix="/api/v1/members", tags=["members"])
+invites_router = APIRouter(prefix="/api/v1/invites", tags=["invites"])
 
 
 @router.post("/register", status_code=201, response_model=AuthSessionResponse)
@@ -108,3 +125,73 @@ def me(
     auth_session: Annotated[AuthenticatedSession, Depends(require_auth)],
 ) -> AuthSessionResponse:
     return auth_session.to_response()
+
+
+@router.post("/switch-org", status_code=200, response_model=AuthSessionResponse)
+def switch_org(
+    payload: SwitchOrgRequest,
+    engine: Annotated[Engine, Depends(get_engine)],
+    auth_session: Annotated[AuthenticatedSession, Depends(require_csrf_auth)],
+) -> AuthSessionResponse:
+    updated = service.switch_active_org(engine, auth_session, org_id=payload.org_id)
+    return updated.to_response()
+
+
+@members_router.get("", status_code=200, response_model=list[MemberResponse])
+def list_members(
+    engine: Annotated[Engine, Depends(get_engine)],
+    context: Annotated[ActiveOrgContext, Depends(get_active_org_context)],
+) -> list[MemberResponse]:
+    return service.list_members(engine, context)
+
+
+@members_router.post("", status_code=201, response_model=MemberResponse)
+def add_member(
+    payload: AddMemberRequest,
+    engine: Annotated[Engine, Depends(get_engine)],
+    context: Annotated[
+        ActiveOrgContext,
+        Depends(require_csrf_org_permission(Action.MANAGE_MEMBERS)),
+    ],
+) -> MemberResponse:
+    return service.add_member(engine, context, email=payload.email, role=payload.role)
+
+
+@members_router.patch("/{membership_id}", status_code=200, response_model=MemberResponse)
+def update_member_role(
+    membership_id: uuid.UUID,
+    payload: UpdateMemberRoleRequest,
+    engine: Annotated[Engine, Depends(get_engine)],
+    context: Annotated[
+        ActiveOrgContext,
+        Depends(require_csrf_org_permission(Action.MANAGE_MEMBERS)),
+    ],
+) -> MemberResponse:
+    return service.update_member_role(
+        engine,
+        context,
+        membership_id=membership_id,
+        new_role=payload.role,
+    )
+
+
+@invites_router.post("", status_code=201, response_model=InviteCreatedResponse)
+def create_invite(
+    payload: CreateInviteRequest,
+    engine: Annotated[Engine, Depends(get_engine)],
+    context: Annotated[
+        ActiveOrgContext,
+        Depends(require_csrf_org_permission(Action.MANAGE_MEMBERS)),
+    ],
+) -> InviteCreatedResponse:
+    return service.create_invite(engine, context, role=payload.role)
+
+
+@invites_router.post("/accept", status_code=200, response_model=AuthSessionResponse)
+def accept_invite(
+    payload: AcceptInviteRequest,
+    engine: Annotated[Engine, Depends(get_engine)],
+    auth_session: Annotated[AuthenticatedSession, Depends(require_csrf_auth)],
+) -> AuthSessionResponse:
+    updated = service.accept_invite(engine, auth_session, token=payload.token)
+    return updated.to_response()
