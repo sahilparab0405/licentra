@@ -101,14 +101,20 @@ def test_org_tables_owned_by_owner_no_sequences_and_runtime_privs() -> None:
                 privs = conn.execute(
                     text(
                         "SELECT "
-                        "has_table_privilege('licentra_app', format('public.%I', :t), 'SELECT'), "
-                        "has_table_privilege('licentra_app', format('public.%I', :t), 'INSERT'), "
-                        "has_table_privilege('licentra_app', format('public.%I', :t), 'UPDATE'), "
-                        "has_table_privilege('licentra_app', format('public.%I', :t), 'DELETE'), "
-                        "has_table_privilege('licentra_app', format('public.%I', :t), 'TRUNCATE'), "
                         "has_table_privilege("
-                        "'licentra_app', format('public.%I', :t), 'REFERENCES'), "
-                        "has_table_privilege('licentra_app', format('public.%I', :t), 'TRIGGER')"
+                        "'licentra_app', format('public.%I', CAST(:t AS text)), 'SELECT'), "
+                        "has_table_privilege("
+                        "'licentra_app', format('public.%I', CAST(:t AS text)), 'INSERT'), "
+                        "has_table_privilege("
+                        "'licentra_app', format('public.%I', CAST(:t AS text)), 'UPDATE'), "
+                        "has_table_privilege("
+                        "'licentra_app', format('public.%I', CAST(:t AS text)), 'DELETE'), "
+                        "has_table_privilege("
+                        "'licentra_app', format('public.%I', CAST(:t AS text)), 'TRUNCATE'), "
+                        "has_table_privilege("
+                        "'licentra_app', format('public.%I', CAST(:t AS text)), 'REFERENCES'), "
+                        "has_table_privilege("
+                        "'licentra_app', format('public.%I', CAST(:t AS text)), 'TRIGGER')"
                     ),
                     {"t": tbl},
                 ).one()
