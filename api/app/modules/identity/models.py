@@ -3,6 +3,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -15,6 +16,10 @@ from sqlalchemy.dialects.postgresql import CITEXT, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
+from app.modules.identity.permissions import ALL_ROLES
+
+_ROLE_CHECK_SQL = "role IN (" + ", ".join(f"'{role.value}'" for role in ALL_ROLES) + ")"
+_DEMO_EXPIRES_CHECK_SQL = "NOT is_demo OR expires_at IS NOT NULL"
 
 
 class User(Base):
@@ -68,8 +73,15 @@ class Session(Base):
         nullable=False,
     )
     token_hash: Mapped[str] = mapped_column(Text, nullable=False)
-    # Foreign key to organizations(id) will be added in T05 when organizations exists.
-    active_org_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    active_org_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "organizations.id",
+            name="fk_sessions_active_org_id_organizations",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -79,3 +91,124 @@ class Session(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     user: Mapped[User] = relationship(back_populates="sessions")
+
+
+class Organization(Base):
+    """Tenant root table (its id is the tenant key)."""
+
+    __tablename__ = "organizations"
+    __table_args__ = (
+        CheckConstraint(_DEMO_EXPIRES_CHECK_SQL, name="ck_organizations_demo_expires_at"),
+        Index("ix_organizations_expires_at", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    timezone: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="UTC",
+        server_default=text("'UTC'"),
+    )
+    is_demo: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", name="fk_organizations_created_by_users", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    memberships: Mapped[list["Membership"]] = relationship(
+        back_populates="organization",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    invites: Mapped[list["Invite"]] = relationship(
+        back_populates="organization",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class Membership(Base):
+    """User-to-organization membership with one of the five blueprint roles."""
+
+    __tablename__ = "memberships"
+    __table_args__ = (
+        CheckConstraint(_ROLE_CHECK_SQL, name="ck_memberships_role"),
+        UniqueConstraint("org_id", "user_id", name="uq_memberships_org_user"),
+        UniqueConstraint("org_id", "id", name="uq_memberships_org_id"),
+        Index("ix_memberships_user_id", "user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "organizations.id", name="fk_memberships_org_id_organizations", ondelete="CASCADE"
+        ),
+        nullable=False,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", name="fk_memberships_user_id_users", ondelete="CASCADE"),
+        nullable=False,
+    )
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", name="fk_memberships_created_by_users", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    organization: Mapped[Organization] = relationship(back_populates="memberships")
+
+
+class Invite(Base):
+    """Single-use organization invitation storing only SHA-256 token hashes."""
+
+    __tablename__ = "invites"
+    __table_args__ = (
+        CheckConstraint(_ROLE_CHECK_SQL, name="ck_invites_role"),
+        UniqueConstraint("token_hash", name="uq_invites_token_hash"),
+        UniqueConstraint("org_id", "id", name="uq_invites_org_id"),
+        Index("ix_invites_org_id", "org_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", name="fk_invites_org_id_organizations", ondelete="CASCADE"),
+        nullable=False,
+    )
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", name="fk_invites_created_by_users", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    organization: Mapped[Organization] = relationship(back_populates="invites")
