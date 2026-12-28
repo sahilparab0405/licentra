@@ -17,6 +17,7 @@ from app.core.security import (
     CSRF_HEADER_NAME,
     hash_token,
 )
+from app.core.tenancy import tenant_begin, tenant_connect
 from app.main import create_app
 from app.modules.identity import repository, service
 from app.modules.identity.models import Invite, Membership, Organization, Session, User
@@ -62,16 +63,26 @@ def _headers(csrf: str | None = None) -> dict[str, str]:
     return headers
 
 
+def _admin_url() -> str:
+    url = os.environ.get("TEST_ADMIN_DATABASE_URL", "").strip()
+    if not url:
+        pytest.fail(
+            "TEST_ADMIN_DATABASE_URL must be set to verify RLS-independent rollback counts."
+        )
+    return url
+
+
 def _cleanup(
     engine: Engine,
     *,
     org_ids: list[uuid.UUID],
     user_ids: list[uuid.UUID],
 ) -> None:
-    with engine.begin() as conn:
-        if org_ids:
-            conn.execute(delete(Organization).where(Organization.id.in_(org_ids)))
-        if user_ids:
+    for oid in org_ids:
+        with tenant_begin(engine, org_id=oid) as conn:
+            conn.execute(delete(Organization).where(Organization.id == oid))
+    if user_ids:
+        with engine.begin() as conn:
             conn.execute(delete(User).where(User.id.in_(user_ids)))
 
 
@@ -80,10 +91,12 @@ def _cleanup(
 )
 def test_register_rolls_back_atomically_on_partial_failure(fail_step: str) -> None:
     engine = create_db_engine(_app_url())
+    admin_engine = create_db_engine(_admin_url())
     settings = _make_settings()
     email = f"rollback.{uuid.uuid4().hex[:10]}@example.com"
     try:
-        with engine.connect() as conn:
+        # Use admin connection solely for cross-tenant rollback row-count verification.
+        with admin_engine.connect() as conn:
             before_users = conn.execute(select(func.count(User.id))).scalar_one()
             before_orgs = conn.execute(select(func.count(Organization.id))).scalar_one()
             before_memberships = conn.execute(select(func.count(Membership.id))).scalar_one()
@@ -104,7 +117,7 @@ def test_register_rolls_back_atomically_on_partial_failure(fail_step: str) -> No
                 password=_PW,
             )
 
-        with engine.connect() as conn:
+        with admin_engine.connect() as conn:
             assert (
                 conn.execute(select(func.count(User.id)).where(User.email == email)).scalar_one()
                 == 0
@@ -127,6 +140,7 @@ def test_register_rolls_back_atomically_on_partial_failure(fail_step: str) -> No
         with engine.begin() as conn:
             conn.execute(delete(User).where(User.email == email))
         engine.dispose()
+        admin_engine.dispose()
 
 
 def test_concurrent_last_owner_demotion_serializes_with_org_lock() -> None:
@@ -204,7 +218,7 @@ def test_concurrent_last_owner_demotion_serializes_with_org_lock() -> None:
             outcomes = sorted([f1.result(), f2.result()])
 
         assert outcomes == ["409:last_owner", "ok"]
-        with engine.connect() as conn:
+        with tenant_connect(engine, org_id=org_a_id) as conn:
             remaining_owners = repository.count_org_owners(conn, org_a_id)
             assert remaining_owners == 1
     finally:
@@ -285,7 +299,7 @@ def test_concurrent_invite_acceptance_allows_only_one_consumer() -> None:
             outcomes = sorted([f1.result(), f2.result()])
 
         assert outcomes == ["404:invite_invalid", "ok"]
-        with engine.connect() as conn:
+        with tenant_connect(engine, org_id=org_a_id) as conn:
             used_at = conn.execute(
                 select(Invite.used_at).where(Invite.id == invite.id)
             ).scalar_one()
@@ -327,7 +341,7 @@ def test_invite_acceptance_rolls_back_used_at_on_duplicate_and_demo_org() -> Non
             service.accept_invite(engine, owner_sess, token=invite.token, now=now)
         assert exc_dup.value.status_code == 409
         assert exc_dup.value.code == "already_a_member"
-        with engine.connect() as conn:
+        with tenant_connect(engine, org_id=org_id) as conn:
             used_after_dup = conn.execute(
                 select(Invite.used_at).where(Invite.id == invite.id)
             ).scalar_one()
@@ -338,7 +352,7 @@ def test_invite_acceptance_rolls_back_used_at_on_duplicate_and_demo_org() -> Non
         demo_inv_id = uuid.uuid4()
         demo_raw_token = f"demo-token-{uuid.uuid4().hex}"
         org_ids.append(demo_org_id)
-        with engine.begin() as conn:
+        with tenant_begin(engine, org_id=demo_org_id) as conn:
             conn.execute(
                 insert(Organization).values(
                     id=demo_org_id,
@@ -361,7 +375,7 @@ def test_invite_acceptance_rolls_back_used_at_on_duplicate_and_demo_org() -> Non
             service.accept_invite(engine, owner_sess, token=demo_raw_token, now=now)
         assert exc_demo.value.status_code == 403
         assert exc_demo.value.code == "forbidden"
-        with engine.connect() as conn:
+        with tenant_connect(engine, org_id=demo_org_id) as conn:
             used_after_demo = conn.execute(
                 select(Invite.used_at).where(Invite.id == demo_inv_id)
             ).scalar_one()
@@ -370,6 +384,7 @@ def test_invite_acceptance_rolls_back_used_at_on_duplicate_and_demo_org() -> Non
                 select(func.count(Membership.id)).where(Membership.org_id == demo_org_id)
             ).scalar_one()
             assert demo_mem_count == 0
+        with engine.connect() as conn:
             sess_org = conn.execute(
                 select(Session.active_org_id).where(Session.id == owner_sess.session_id)
             ).scalar_one()
@@ -476,6 +491,7 @@ def test_http_org_switching_and_cross_org_isolation_on_postgres() -> None:
                     select(Session.active_org_id).where(Session.user_id == user_b)
                 ).scalar_one()
                 assert bob_sess_org == org_b
+            with tenant_connect(engine, org_id=org_b, user_id=user_b) as conn:
                 bob_role = conn.execute(
                     select(Membership.role).where(Membership.id == uuid.UUID(bob_mem_id))
                 ).scalar_one()

@@ -6,8 +6,9 @@ Spec: [blueprint.md](blueprint.md) (Version 2.0, 25 December 2026).
 
 | Milestone | Status | Notes |
 | --- | --- | --- |
-| M0 Skeleton | In progress | T01–T02 verified (`eb7f50f`); T03 committed (`855aeb2`); `M0-2` complete via remote CI (`cfcd5bb`, run `51910438171`); Render/Neon/Cloudflare live checks remaining |
-| M1–M7 | Not started | — |
+| M0 Skeleton | In progress | T01–T02 verified (`eb7f50f`); T03 committed (`855aeb2`); `M0-2` complete via remote CI (`cfcd5bb`, run `51910438171`); T03 Gate 2 (Neon) PASS; `M0-3` live cold-start evidence recorded (`M0-1` `app.seed` deferred) |
+| M1 Identity & tenancy | In progress | **T04 COMPLETE** (deployed at `1d259ce`, live `401`/`403` verified; live login/session/logout deferred to T20). **T05 COMPLETE** (T05-B RBAC `8c3cc5b`, T05-C schema `0002` applied on Neon, T05-D workflows `b19a40b` green in CI #10). Next: **T06** (tenant context, forced RLS, definer functions, isolation tests). |
+| M2–M7 | Not started | — |
 
 ## Acceptance criteria
 
@@ -15,8 +16,9 @@ Spec: [blueprint.md](blueprint.md) (Version 2.0, 25 December 2026).
 | --- | --- | --- |
 | M0-1 | **PARTIAL** | T01 layout/lockfiles + T02 `docker-compose.yml`, `scripts/bootstrap_roles.sql`, `scripts/init_db.sh`, and Alembic scaffold are verified in CI (`eb7f50f`). `python -m app.seed` is deferred until domain tables and seed specs exist. |
 | M0-2 | **COMPLETE (verified in remote CI — `cfcd5bb`, run `51910438171`)** | Public-repo GitHub Actions `CI #2` (run ID `51910438171`, `workflow_dispatch`, commit `cfcd5bbf1119ccc2c4f32866643f7f37fe44fd29`, user-supplied result) succeeded on `ubuntu-latest` (`1m` total: `api` `44s`, `web` `16s`): backend **82/82 passed** (incl. 15 PG17 integration tests; `MIGRATION_DATABASE_URL` absent during `pytest`), Ruff/format/mypy passed, Docker build + smoke checks passed, and frontend **33/33 passed** across 3 files with lint/typechecks/build passed. Policy documented in [ADR 0002](decisions/0002-public-repo-github-actions-ci.md) (superseding only ADR 0001's disablement clause). |
-| M0-3 | **In progress** | T03 foundation pushed at `855aeb2`; Gate 0b portable `psql 17.12` complete; Neon Free `licentra` PG17 Singapore created (Gate 2 probe pending); Render Free, Cloudflare Pages Free, `workerd` `Set-Cookie` test, and live cold-start check remain. |
-| M0-4 | **PASS (verified in CI for `eb7f50f`)** | All 15 `@pytest.mark.postgres` tests in `api/tests/test_db_role_safety.py` passed against `pgvector/pgvector:pg17` in GitHub Actions CI for commit `eb7f50f` (0 skipped). |
+| M0-3 | **COMPLETE (live cold-start + T04 deployed at `1d259ce`)** | T03 initially deployed at `https://licentra-8w3.pages.dev` (`licentra-api.onrender.com`, commit `654afd1`). Live `M0-3` cold-start check (2026-12-27) confirmed homepage/assets `200`, proxy reaching sleeping Render (`502`/`503` HTML `"Application loading"`), no crash, wake notice with automatic retries and `Retry` button, and `0` console errors; warm `/api/v1/healthz` (`{"status":"ok"}`), `/api/v1/readyz` (`ready`), and local `workerd` multi-`Set-Cookie` forwarding were previously reported passing (not rerun during the cold-start snapshot). Both Render Free and Cloudflare Pages Free now run commit `1d259ce` (T04). |
+| M0-4 | **PASS (CI + Neon Gate 2)** | All 15 `@pytest.mark.postgres` tests in `api/tests/test_db_role_safety.py` passed against `pgvector/pgvector:pg17` in GitHub Actions CI for commit `eb7f50f` (0 skipped) and again in `CI #2` (`cfcd5bb`, run `51910438171`). On Neon Free PG17 (`licentra`, where superuser/`file_fdw` tests cannot run), unchanged `verify_runtime_role()` accepted `licentra_app` and rejected `neondb_owner` in both direct and pooled modes (T03 Gate 2 Phases 2A–2B below) and again passed after migration `0001_identity_and_rate_limits`. |
+| M1-1 | **COMPLETE (T04 + T05 verified in CI; live login/logout deferred to T20)** | **T04** complete (`2718f19`–`1d259ce`, deployed at `1d259ce`, live `401 unauthenticated` and `403 registration_disabled` verified; live login/session/logout deferred to T20). **T05-B** pure RBAC engine (`8c3cc5b`, 150 tests covering all 35 matrix cells, `admin` vs `owner`, `is_demo` overrides). **T05-C** migration `0002_orgs_memberships_invites` (`8c3cc5b`, `a3a12d0`, CI #9 run `52253450447` green; applied & verified on Neon PG17 `neondb`). **T05-D** Checkpoints 1–4 (`b19a40b6230576c41f7bcd94718f16954d9da4b4`, CI #10 run `52273278362` **SUCCESS**, `1m 17s`, frontend 4 files / 48 tests passed): org/membership/invite APIs, atomic registration default org, `switch-org`, `FOR UPDATE` last-owner & stale-actor-role guards, atomic single-use invite consumption with rollback, and PG17 integration tests. **T06** (RLS, `after_begin` tenant context, `licentra_dispatch` functions, `M1-2` to `M1-4`) has not started. |
 
 ## Task log
 
@@ -164,4 +166,125 @@ Spec: [blueprint.md](blueprint.md) (Version 2.0, 25 December 2026).
 - **Informational follow-ups (non-blocking):**
   - Starlette `httpx` deprecation warning in `starlette.testclient`.
   - GitHub Actions Node.js 20 deprecation warnings on existing workflow action versions.
-- **Outstanding:** `M0-3` (Render Free, Neon Gate 2 probe, Cloudflare Pages Free, `workerd` multi-`Set-Cookie` test, live cold-start check) and `M0-4` remain **not** marked complete in this update.
+- **Outstanding (at the time of this update):** `M0-3` (Render Free, Neon Gate 2 probe, Cloudflare Pages Free, `workerd` multi-`Set-Cookie` test, live cold-start check) and `M0-4` were not updated in the `cfcd5bb` CI documentation pass itself. *(T03 Gate 2 was subsequently verified and recorded below; `M0-3` remains in progress.)*
+
+### T03 Gate 2 — Neon runtime-role & pooled transaction verification (2026-12-26)
+
+- **Overall verdict:** **PASS** (documentation closed here; `M0-3` remains **In progress**).
+- **Source of evidence:** Previously executed live verification runs (Phases 2A–2C) against Neon Free PostgreSQL 17 (`licentra`, branch `production`, database `neondb`, `sslmode=require`, `postgresql+psycopg`). Tests were **not** rerun during the final read-only acceptance review.
+- **Bootstrap & privilege notes:**
+  - The Neon bootstrap was performed using **plain PostgreSQL SQL** adapted from the intended role design (not by directly executing `scripts/bootstrap_roles.sql`, which contains `psql` meta-commands and remains the `psql`/CI script).
+  - Verified state: `licentra_owner` owns `public` (schema `USAGE` + `CREATE`, no DB `CREATE`); `licentra_app` has DB `CONNECT` and schema `USAGE` only (no `CREATE`, zero owned tables); `PUBLIC` has neither `USAGE` nor `CREATE`; Licentra roles have zero memberships in other roles; temporary ownership-transfer membership was revoked.
+  - `neondb_owner` retains **effective schema `USAGE`** (without `CREATE`) via the special `pg_database_owner` relationship.
+  - The full superuser/`file_fdw` suite in `api/tests/test_db_role_safety.py` was **not** run on Neon Free (unsupported by managed permissions); authoritative superuser/FDW verification remains in CI `pgvector/pgvector:pg17`.
+- **Phase 2A — Direct connection (`ep-twilight-moon-brsrj9wc.c-6.ap-southeast-1.aws.neon.tech:5432/neondb`):**
+  - `licentra_app` connected, passed unchanged `verify_runtime_role()`, and `check_db_ready()` returned `True`.
+  - `neondb_owner` connected and was rejected by `UnsafeDatabaseRoleError` at `_ROLE_FLAGS_SQL` for disallowed attributes: `rolbypassrls`, `rolcreatedb`, `rolcreaterole`.
+  - `MIGRATION_DATABASE_URL` verified absent; engines disposed and temporary credential references cleared.
+- **Phase 2B — Pooled connection (`ep-twilight-moon-brsrj9wc-pooler.c-6.ap-southeast-1.aws.neon.tech:5432/neondb`, `disable_prepared_statements=True`):**
+  - Live `psycopg` `prepare_threshold=None` verified on both connections.
+  - `licentra_app` connected, passed unchanged `verify_runtime_role()`, and `check_db_ready()` returned `True`.
+  - `neondb_owner` connected and was rejected by `UnsafeDatabaseRoleError` at `_ROLE_FLAGS_SQL` (`rolbypassrls`, `rolcreatedb`, `rolcreaterole`, before `_PRIVILEGED_MEMBERSHIPS_SQL`).
+  - `MIGRATION_DATABASE_URL` verified absent; engines disposed and temporary credential references cleared.
+- **Phase 2C — Pooled transaction-local reset (`-pooler` host, `licentra_app`, `prepare_threshold=None`, `pool_size=1`, `max_overflow=0`, `pool_pre_ping=True`):**
+  - Parameterized `SELECT set_config(:setting_name, :setting_value, true)` was used for `app.org_id` and `app.user_id`.
+  - Both values were visible inside the active transaction and reset to empty strings (`''`) in the next transaction after both `COMMIT` and `ROLLBACK`.
+  - Backend PID `4413` was reused across every transaction in both tests.
+  - Empty-string reset behaviour is expected for custom GUCs in PostgreSQL and is handled by the blueprint expression `NULLIF(current_setting('app.org_id', true), '')::uuid`.
+  - `MIGRATION_DATABASE_URL` verified absent; no open transactions remained; engines disposed and credential references cleared. Zero persistent DB writes occurred.
+- **Not yet completed / out of Gate 2 scope:**
+  - `M0-3`: Render Free, Cloudflare Pages Free, `workerd` multi-`Set-Cookie` test, and live cold-start wake-notice verification remain pending.
+  - M1 (`T04–T06`): Alembic migrations, application `after-begin` tenant-context hook, forced RLS policies, `SECURITY DEFINER` functions, cross-tenant isolation tests, and application-transaction pool-reuse isolation tests have not started.
+
+### T03 M0-3 — Live cold-start investigation (2026-12-27)
+
+- **Scope:** Read-only live investigation of `https://licentra-8w3.pages.dev` (`654afd1`, Render Free `licentra-api.onrender.com`). No files, cloud settings, or deployments changed.
+- **Verified cold-start evidence:**
+  - Cloudflare Pages homepage (`/`) and built assets (`index-Ce0am0ng.css`, `index-D-gBK3sR.js`) returned HTTP `200`.
+  - Render was sleeping during the observation; the Cloudflare proxy received initial `502` responses and subsequent `503` Render `"Application loading"` HTML responses on `/api/v1/healthz` and `/api/v1/readyz`.
+  - The frontend handled those responses without crashing, displayed the wake notice (`"Status: Waking the demo server, about a minute"`), performed automatic retries (observed at attempt `3` of `10`), and exposed the `Retry` button.
+  - Zero React/browser console errors were observed, and no deployment configuration defect was identified (the minimal page reflects the M0 placeholder shell).
+- **Attribution note:** Warm `200` proxy responses (`/api/v1/healthz` `{"status":"ok"}`, `/api/v1/readyz` `ready`) and the local ephemeral `workerd` multi-`Set-Cookie` check are previously reported results and were not rerun during this cold-start snapshot (which ended mid-wake).
+- **Scope boundary:** M1–M9 product features remain unstarted.
+
+### T04-A — Security foundation (2026-12-27, commit `2718f19`)
+
+- **Scope completed:**
+  - Added `argon2-cffi` (Argon2id, `Type.ID`) to `api/pyproject.toml` and `api/uv.lock`.
+  - `api/app/core/security.py`: Argon2id hashing/verification/dummy verification/rehash check, 32-byte CSPRNG opaque token generation and SHA-256 hashing, HMAC-SHA256 rate-limit key hashing, session-bound CSRF generation and constant-time verification, strict `Origin` normalization/matching, and matching session/CSRF cookie creation and deletion helpers (`HttpOnly`, `SameSite=Lax`, `Secure` in `demo`/`full`).
+  - `api/app/core/errors.py`: RFC 9457/7807 `application/problem+json` error handling including `ProblemError`, `StarletteHTTPException`, and `RequestValidationError` with stable error codes and no sensitive details leaked.
+  - `api/app/core/config.py`: `SECRET_KEY` validation (`>= 32` characters required in `demo` and `full`, whitespace-only rejected, redacted as `SecretStr`).
+  - Tests: `api/tests/test_security.py`, updated `api/tests/test_config.py` and `api/tests/test_proxy_auth.py`.
+
+### T04-B — Database foundation & rate limiting (2026-12-27, commit `2718f19`)
+
+- **Scope completed:**
+  - `api/app/core/db.py`, `api/app/modules/identity/models.py`: SQLAlchemy `Base`, `User` (`citext` unique email via `uq_users_email`), and `Session` (SHA-256 `token_hash`, nullable `active_org_id` with FK deferred to T05, FK cascade to `users`, indexes on `user_id` and `expires_at`).
+  - `api/app/core/limits.py`: `RateLimit` (`pk_rate_limits`, `count >= 0`), atomic PostgreSQL upsert `consume_rate_limit()` (10 attempts / 15-minute UTC fixed window), and `cleanup_expired_rate_limits()` (retention threshold `>= 900s`).
+  - `api/alembic/versions/0001_identity_and_rate_limits.py` and `api/alembic/env.py`: asserts `citext` exists before creating `users`, `sessions`, and `rate_limits`; grants `SELECT, INSERT, UPDATE, DELETE` to `licentra_app` only on those 3 tables (zero grants on `alembic_version`); complete `downgrade()`.
+  - `api/app/core/config.py`: `session_ttl_seconds` (`effective_session_ttl_seconds`: 24h in `demo`, 7d default in `local`/`full`, capped at `86400s` in `demo`).
+  - `scripts/bootstrap_roles.sql` and `.github/workflows/ci.yml`: superuser `citext` setup in CI and Alembic upgrade/downgrade round-trip verification.
+  - Tests: `api/tests/test_identity_db.py`, `api/tests/test_limits.py`.
+- **Remote CI:** Committed with T04-A as `2718f19`; GitHub Actions `CI #3` reported **SUCCESS** (exact per-job test counts not quoted in current record).
+
+### T04-C — Authentication backend (2026-12-27, commits `f9f0332`, `6d3a01f`, `32f3096`)
+
+- **Scope completed:**
+  - `api/app/modules/identity/{schemas,repository,service,dependencies,router}.py` and `api/app/main.py`: `POST /api/v1/auth/register` (`403 registration_disabled` in `demo`), `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, and `GET /api/v1/auth/me`.
+  - Enforces exact `Origin` matching on writes, atomic login rate limiting committed before password verification, bounded Argon2id concurrency (`BoundedSemaphore(2)`, `5s` timeout → `503 service_busy`) outside DB transactions, session-bound CSRF double-submit verification on logout, and strict mapping of only `uq_users_email` `UniqueViolation` to `409 email_already_exists`.
+  - Follow-up fixes: `6d3a01f` introduced `UserRecord` with explicit scalar column selects after `CI #4` caught SQLAlchemy Core `.scalar_one()` returning a `UUID` in `repository.py` and `test_auth_db.py`; `32f3096` updated `test_auth_db.py` to use `TestClient(app, base_url=_ORIGIN)` so `Secure` cookies are sent in HTTPS integration testing.
+  - Tests: `api/tests/test_auth.py`, `api/tests/test_auth_db.py`.
+- **Remote CI:** GitHub Actions `CI #6` on `32f3096` reported **SUCCESS** (exact per-job test counts not quoted in current record).
+
+### T04-D — Minimal authentication frontend (2026-12-28, commit `1d259ce`)
+
+- **Scope completed (8 files, zero new dependencies, plain CSS):**
+  - `web/src/api/auth.ts`: same-origin typed client for `GET /api/v1/auth/me`, `POST /api/v1/auth/login`, and `POST /api/v1/auth/logout` (`credentials: "same-origin"`, `cache: "no-store"`), distinguishing HTML `502`/cold-start `503`/network errors from JSON `problem+json` `503` codes, formatting `429 Retry-After`, and reading `licentra_csrf` with in-memory fallback.
+  - `web/src/features/auth/AuthPanel.tsx`: `checking`, `unauthenticated`, `authenticated`, and `unavailable` states; demo registration notice; password clearing on success/failure; synchronous `submittingRef` guard; `maxLength={254}` / `maxLength={128}`; unmount abort; manual `Check again`; and deferred one-shot `wakeSignal` retry (`pendingWakeRetryRef`) when server readiness resolves while `/me` is still pending. Zero `localStorage`/`sessionStorage` usage.
+  - `web/src/components/ServerWakeNotice.tsx`, `web/src/app/App.tsx`, `web/src/index.css`: optional one-shot `onReady` callback wired to `AuthPanel` and responsive accessible plain CSS.
+  - Tests: `web/src/features/auth/AuthPanel.test.tsx` (12 tests), `web/src/components/ServerWakeNotice.test.tsx` (10 tests), `web/src/app/App.test.tsx` (2 tests).
+- **Verified checks (local, Node 24):** `npm run lint` (0 errors, 0 warnings), `npm run typecheck`, `npm run typecheck:functions`, `npm run typecheck:tests`, `npm test` (**4 test files, 48/48 passed** including `tests/proxy.test.ts`: 24), and `npm run build` passed. `dist/_routes.json` present; `0` secret-name hits in `dist/assets/*.js`.
+- **Remote CI:** GitHub Actions `CI #7` on `1d259ce` reported **SUCCESS** (exact backend pass count not quoted in current record).
+
+### T04 Neon Foundation — `citext` & migration `0001` (2026-12-28)
+
+- Connected to Neon Free PG17 (`neondb`, PostgreSQL `17.12`, direct host `ep-twilight-moon-brsrj9wc.c-6.ap-southeast-1.aws.neon.tech:5432`, `sslmode=require`).
+- As `neondb_owner`: executed `CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA public;` → verified `('citext', '1.6', 'public', 'neondb_owner')` (zero temporary grants needed).
+- As `licentra_owner` (process-scoped `MIGRATION_DATABASE_URL`, direct endpoint, `DATABASE_URL` absent): `alembic upgrade head` succeeded (`exit 0`), recording `0001_identity_and_rate_limits` in `public.alembic_version`.
+- Verified state: `alembic_version`, `users`, `sessions`, `rate_limits`, and all 8 indexes/constraints owned by `licentra_owner`; `licentra_app` has `SELECT, INSERT, UPDATE, DELETE` only on `users`, `sessions`, and `rate_limits` and **zero** privileges on `alembic_version`; `PUBLIC` has zero table grants.
+- Verified unchanged `verify_runtime_role()` = `PASS` and `check_db_ready()` = `True` as `licentra_app`.
+
+### T04 Live Verification & Closure Audit (2026-12-28)
+
+- **Deployed target:** Commit `1d259ce` on Render Free (`https://licentra-api.onrender.com`) and Cloudflare Pages Free (`https://licentra-8w3.pages.dev`).
+- **Confirmed live checks (user-supplied):**
+  - `GET /api/v1/auth/me` (unauthenticated) → HTTP **`401`**, `code: unauthenticated`.
+  - `POST /api/v1/auth/register` (schema-valid body from browser origin) → HTTP **`403`**, `code: registration_disabled` (confirms proxy auth, `RegisterRequest` validation, browser `Origin` match against `APP_ORIGIN`, and `demo` registration disablement).
+- **Deferred (explicitly NOT live-verified yet):** No seeded account exists yet (`app.seed` / single seeded demo account belongs to **T20**). Live successful login, session persistence across reload, authenticated `GET /api/v1/auth/me` (`200`), and live logout remain deferred to **T20**.
+- **Closure verdict:** **T04 COMPLETE** (with deferred live login/session/logout noted above). Next blueprint task: **T05 — Organisations, memberships, invites, permissions** (completing **M1-1**).
+
+### T05-B — Pure RBAC permission matrix (2026-12-28, commit `8c3cc5b`)
+
+- **Scope completed:** `api/app/modules/identity/permissions.py` (pure stdlib `enum`/`types` only: exact 5 roles, exact 7 matrix actions, `is_permitted()`, `capabilities_for()`, `admin` cannot manage `owner`, `is_demo` denies `manage_members` and `upload_agreements`, invalid inputs fail closed) and `api/tests/test_permissions.py` (150 parametrized tests covering all 35 cells and edge cases).
+- **Verified locally:** Ruff check/format, mypy, `150 passed` in `test_permissions.py`, `278 passed, 21 deselected` non-PostgreSQL suite.
+
+### T05-C — Organizations, memberships, invites schema & Neon migration `0002` (2026-12-28, commits `8c3cc5b`, `a3a12d0`)
+
+- **Scope completed:** `api/alembic/versions/0002_orgs_memberships_invites.py` (`organizations`, `memberships`, `invites`, 5-role CHECK constraints, `ck_organizations_demo_expires_at`, `uq_memberships_org_user`, `uq_memberships_org_id`, `uq_invites_token_hash`, `uq_invites_org_id`, `sessions.active_org_id` FK `ON DELETE SET NULL`, DML-only grants to `licentra_app`, zero `alembic_version`/sequence/trigger/proc additions), updated `api/app/modules/identity/models.py`, and `api/tests/test_orgs_db.py` (6 `@pytest.mark.postgres` tests).
+- **CI #9 verification:** Follow-up commit `a3a12d0` cast untyped `:t` inside `format('public.%I', CAST(:t AS text))` in `test_orgs_db.py` after `CI #8` hit `IndeterminateDatatype`. GitHub Actions **CI #9** (run ID `52253450447`, commit `a3a12d0cf13161c5879e852928fff3a641b10918`) **succeeded**.
+- **Neon application (2026-12-28):** Applied `0002_orgs_memberships_invites` as `licentra_owner` on direct Neon PG17.12 (`neondb`). Verified `alembic_version = [('0002_orgs_memberships_invites',)]`, all 7 tables owned by `licentra_owner`, 20 constraints & 14 indexes present, `licentra_app` DML-only grants (zero `PUBLIC` grants, zero `alembic_version` access), zero sequences/triggers/non-extension procs, and `verify_runtime_role() = PASS` / `check_db_ready() = True`.
+
+### T05-D — Organization services, authorization & API routes (2026-12-28, commit `b19a40b`)
+
+- **Commit:** `b19a40b6230576c41f7bcd94718f16954d9da4b4` — `feat: complete organization and membership workflows`
+- **Checkpoints 1–4 completed:**
+  - **Checkpoint 1 (schemas & repository):** Added strict `extra="forbid"` request/response schemas and additive `AuthSessionResponse` fields (`active_org`, `active_role`, `capabilities`, `memberships`) preserving T04-D `isAuthSession()` compatibility; added 12 SQLAlchemy Core repository helpers with explicit column selects, `FOR UPDATE` org row locking, and atomic conditional invite consumption (`test_identity_schemas_repo.py`: 14 passed).
+  - **Checkpoint 2 (service & dependencies):** Updated `register_user()` (atomic `user` + default `"{display_name}'s workspace"` org + `owner` membership + `session` with `active_org_id`), `login_user()` (earliest membership default), and `get_authenticated_session()` (fresh membership context); added `switch_active_org`, `list_members`, `add_member`, `update_member_role`, `create_invite` (7-day expiry, SHA-256 `token_hash` only), `accept_invite` (atomic one-time consumption with rollback on `403` demo / `409 already_a_member`), `ActiveOrgContext`, `get_active_org_context`, `require_org_permission`, and `require_csrf_org_permission`. Fixed audit finding by re-reading actor membership via `_lock_org_and_authorize()` inside `FOR UPDATE`-locked transactions in `add_member`, `update_member_role`, and `create_invite` (`test_orgs_service.py`: 20 passed).
+  - **Checkpoint 3 (router & wiring):** Wired `POST /api/v1/auth/switch-org`, `GET /api/v1/members`, `POST /api/v1/members`, `PATCH /api/v1/members/{membership_id}`, `POST /api/v1/invites`, and `POST /api/v1/invites/accept` in `router.py` and `main.py` with CSRF/Origin checks, cross-org `404`s, and unique OpenAPI routes verified (`test_orgs_router.py`: 3 passed; `315 passed, 34 deselected` non-PostgreSQL locally).
+  - **Checkpoint 4 (PostgreSQL integration tests):** Updated `test_auth_db.py` for atomic registration org/owner assertions and cleanup; added `test_orgs_service_db.py` (7 `@pytest.mark.postgres` executions) covering atomic registration rollback, `Barrier`-synchronized concurrent last-owner demotion, `Barrier`-synchronized concurrent invite acceptance, real PostgreSQL `used_at` rollback on `409`/`403`, and HTTP org switching / cross-org `404` isolation.
+- **Remote CI #10 verification (user-supplied):**
+  - Workflow: `CI #10` · Run ID: `52273278362` · Commit: `b19a40b6230576c41f7bcd94718f16954d9da4b4`
+  - Overall result: **SUCCESS** (`1m 17s`, all CI jobs succeeded)
+  - Frontend Vitest: **4 test files, 48 tests passed**
+  - Informational warnings: 2 Node.js 20 deprecation warnings (non-blocking; did not fail CI).
+- **Boundaries & next step:** Render remains on the previously noted T04 deployment commit (`1d259ce`) — no T05-D Render deployment is claimed here. **T06** (tenant context `after_begin` hook, `ENABLE + FORCE ROW LEVEL SECURITY`, policies, `licentra_dispatch` `SECURITY DEFINER` functions, and `M1-2` to `M1-4` isolation tests) is the **next pending task**.

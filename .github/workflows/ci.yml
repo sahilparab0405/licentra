@@ -54,11 +54,55 @@ jobs:
           sh ../scripts/init_db.sh
       - name: Run Alembic migrations (MIGRATION_DATABASE_URL scoped to this step only)
         env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGDATABASE: licentra_test
+          ADMIN_PGUSER: postgres
+          ADMIN_PGPASSWORD: ci_postgres_password
           MIGRATION_DATABASE_URL: postgresql+psycopg://licentra_owner:ci_owner_password@127.0.0.1:5432/licentra_test
         run: |
+          set -euo pipefail
+          cleanup_dispatch_grant() {
+            local rc=$?
+            if ! PGPASSWORD="${ADMIN_PGPASSWORD}" psql -v ON_ERROR_STOP=1 \
+              --username "${ADMIN_PGUSER}" \
+              --dbname "${PGDATABASE}" \
+              -c "REVOKE licentra_dispatch FROM licentra_owner GRANTED BY ${ADMIN_PGUSER};"; then
+              echo "ERROR: failed to revoke temporary licentra_dispatch membership from licentra_owner" >&2
+              if [ "${rc}" -eq 0 ]; then
+                rc=1
+              fi
+            fi
+            exit "${rc}"
+          }
+          trap cleanup_dispatch_grant EXIT
+
+          PGPASSWORD="${ADMIN_PGPASSWORD}" psql -v ON_ERROR_STOP=1 \
+            --username "${ADMIN_PGUSER}" \
+            --dbname "${PGDATABASE}" \
+            -c "GRANT licentra_dispatch TO licentra_owner WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;"
+
           uv run alembic upgrade head
           uv run alembic downgrade base
           uv run alembic upgrade head
+      - name: Verify temporary dispatch membership revoked
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGDATABASE: licentra_test
+          PGUSER: postgres
+          PGPASSWORD: ci_postgres_password
+        run: |
+          set -euo pipefail
+          remaining="$(psql -Atv ON_ERROR_STOP=1 -c "
+            SELECT COUNT(*)
+            FROM pg_auth_members m
+            JOIN pg_roles r ON r.oid = m.roleid
+            JOIN pg_roles mem ON mem.oid = m.member
+            WHERE r.rolname = 'licentra_dispatch'
+              AND mem.rolname = 'licentra_owner';
+          ")"
+          test "${remaining}" = "0"
       - name: Run pytest (MIGRATION_DATABASE_URL absent)
         env:
           DATABASE_URL: postgresql+psycopg://licentra_app:ci_app_password@127.0.0.1:5432/licentra_test

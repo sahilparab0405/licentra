@@ -25,6 +25,7 @@ from app.core.security import (
     verify_csrf_token,
     verify_password,
 )
+from app.core.tenancy import tenant_begin, tenant_connect
 from app.modules.identity import repository
 from app.modules.identity.permissions import Action, Role, capabilities_for, is_permitted
 from app.modules.identity.repository import OrganizationRecord, UserMembershipRecord
@@ -304,7 +305,7 @@ def register_user(
     token_hash = hash_token(raw_token)
 
     try:
-        with engine.begin() as conn:
+        with tenant_begin(engine, org_id=org_id, user_id=user_id) as conn:
             repository.create_user(
                 conn,
                 user_id=user_id,
@@ -444,7 +445,7 @@ def login_user(
     )
     token_hash = hash_token(raw_token)
 
-    with engine.begin() as conn:
+    with tenant_begin(engine, org_id=None, user_id=user.id) as conn:
         if new_hash is not None:
             repository.update_user_password_hash(
                 conn,
@@ -517,11 +518,6 @@ def get_authenticated_session(
             token_hash=token_hash,
             now=current,
         )
-        memberships = (
-            repository.list_user_memberships(conn, record.user_id)
-            if record is not None and record.is_active
-            else []
-        )
 
     if record is None or not record.is_active:
         raise ProblemError(
@@ -529,6 +525,9 @@ def get_authenticated_session(
             code="unauthenticated",
             title="Authentication required",
         )
+
+    with tenant_connect(engine, org_id=None, user_id=record.user_id) as conn:
+        memberships = repository.list_user_memberships(conn, record.user_id)
 
     active_org_id, active_org, active_role, caps, membership_summaries = _build_session_context(
         memberships,
@@ -592,7 +591,7 @@ def resolve_active_org_context(
             title="No active organization selected",
         )
 
-    with engine.connect() as conn:
+    with tenant_connect(engine, org_id=None, user_id=auth_session.user_id) as conn:
         membership = repository.get_user_membership_in_org(
             conn,
             user_id=auth_session.user_id,
@@ -636,7 +635,7 @@ def switch_active_org(
     *,
     org_id: uuid.UUID,
 ) -> AuthenticatedSession:
-    with engine.begin() as conn:
+    with tenant_begin(engine, org_id=None, user_id=auth_session.user_id) as conn:
         target = repository.get_user_membership_in_org(
             conn,
             user_id=auth_session.user_id,
@@ -676,7 +675,7 @@ def switch_active_org(
 
 
 def list_members(engine: Engine, context: ActiveOrgContext) -> list[MemberResponse]:
-    with engine.connect() as conn:
+    with tenant_connect(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
         rows = repository.list_org_members(conn, context.org.id)
     return [
         MemberResponse(
@@ -707,7 +706,7 @@ def add_member(
 
     membership_id = uuid.uuid4()
     try:
-        with engine.begin() as conn:
+        with tenant_begin(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
             org, _actor_role = _lock_org_and_authorize(
                 conn,
                 context,
@@ -776,7 +775,7 @@ def update_member_role(
         target_role=new_role,
     )
 
-    with engine.begin() as conn:
+    with tenant_begin(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
         org, actor_role = _lock_org_and_authorize(
             conn,
             context,
@@ -861,7 +860,7 @@ def create_invite(
     token_hash = hash_token(raw_token)
     expires_at = current + timedelta(seconds=INVITE_TTL_SECONDS)
 
-    with engine.begin() as conn:
+    with tenant_begin(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
         org, _actor_role = _lock_org_and_authorize(
             conn,
             context,
@@ -898,8 +897,20 @@ def accept_invite(
     token_hash = hash_token(token)
     membership_id = uuid.uuid4()
 
+    with engine.connect() as conn:
+        invite_org_id = repository.lookup_invite_org_id_by_token_hash(
+            conn,
+            token_hash=token_hash,
+        )
+    if invite_org_id is None:
+        raise ProblemError(
+            status_code=404,
+            code="invite_invalid",
+            title="Invitation is invalid or expired",
+        )
+
     try:
-        with engine.begin() as conn:
+        with tenant_begin(engine, org_id=invite_org_id, user_id=auth_session.user_id) as conn:
             consumed = repository.consume_invite_atomically(
                 conn,
                 token_hash=token_hash,

@@ -2,7 +2,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import Connection, func, insert, select, update
+from sqlalchemy import Connection, func, insert, select, text, update
 
 from app.modules.identity.models import Invite, Membership, Organization, Session, User
 from app.modules.identity.permissions import Role
@@ -435,6 +435,18 @@ def create_invite(
             created_by=created_by,
         )
     )
+
+
+def lookup_invite_org_id_by_token_hash(
+    conn: Connection,
+    *,
+    token_hash: str,
+) -> uuid.UUID | None:
+    stmt = text("SELECT org_id FROM public.lookup_invite_by_token_hash(:token_hash)")
+    value = conn.execute(stmt, {"token_hash": token_hash}).scalar_one_or_none()
+    if value is None:
+        return None
+    return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
 
 
 def consume_invite_atomically(

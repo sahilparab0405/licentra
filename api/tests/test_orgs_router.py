@@ -318,6 +318,10 @@ def test_switch_org_members_and_invites_happy_paths() -> None:
         consumed = ConsumedInviteRecord(id=uuid.uuid4(), org_id=other_org.id, role="manager")
         with (
             patch(
+                "app.modules.identity.repository.lookup_invite_org_id_by_token_hash",
+                return_value=other_org.id,
+            ),
+            patch(
                 "app.modules.identity.repository.consume_invite_atomically",
                 return_value=consumed,
             ),

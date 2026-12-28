@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError
 
 from app.core.db import create_db_engine, verify_runtime_role
 from app.core.security import generate_opaque_token, hash_password, hash_token
+from app.core.tenancy import tenant_begin, tenant_connect
 from app.modules.identity.models import Invite, Membership, Organization, Session, User
 from app.modules.identity.permissions import ALL_ROLES
 
@@ -33,27 +34,6 @@ def _insert_user(conn: Connection, *, label: str = "user") -> uuid.UUID:
         )
     )
     return user_id
-
-
-def _insert_org(
-    conn: Connection,
-    *,
-    name: str = "Test Org",
-    created_by: uuid.UUID | None = None,
-    is_demo: bool = False,
-    expires_at: datetime | None = None,
-) -> uuid.UUID:
-    org_id = uuid.uuid4()
-    conn.execute(
-        insert(Organization).values(
-            id=org_id,
-            name=name,
-            is_demo=is_demo,
-            expires_at=expires_at,
-            created_by=created_by,
-        )
-    )
-    return org_id
 
 
 def test_org_tables_owned_by_owner_no_sequences_and_runtime_privs() -> None:
@@ -203,7 +183,7 @@ def test_organization_defaults_and_demo_expiry_check() -> None:
     demo_org_id = uuid.uuid4()
     expires = datetime.now(UTC) + timedelta(hours=24)
     try:
-        with engine.begin() as conn:
+        with tenant_begin(engine, org_id=org_id) as conn:
             conn.execute(insert(Organization).values(id=org_id, name="Acme Agency"))
             row = conn.execute(
                 select(
@@ -220,6 +200,7 @@ def test_organization_defaults_and_demo_expiry_check() -> None:
             assert row[3] is not None
             assert row[4] is None
 
+        with tenant_begin(engine, org_id=demo_org_id) as conn:
             conn.execute(
                 insert(Organization).values(
                     id=demo_org_id,
@@ -229,23 +210,26 @@ def test_organization_defaults_and_demo_expiry_check() -> None:
                 )
             )
 
+        bad_org_1 = uuid.uuid4()
         with pytest.raises(IntegrityError):
-            with engine.begin() as conn:
-                conn.execute(insert(Organization).values(id=uuid.uuid4()))
+            with tenant_begin(engine, org_id=bad_org_1) as conn:
+                conn.execute(insert(Organization).values(id=bad_org_1))
 
+        bad_org_2 = uuid.uuid4()
         with pytest.raises(IntegrityError):
-            with engine.begin() as conn:
+            with tenant_begin(engine, org_id=bad_org_2) as conn:
                 conn.execute(
                     insert(Organization).values(
-                        id=uuid.uuid4(),
+                        id=bad_org_2,
                         name="Unbounded Demo",
                         is_demo=True,
                         expires_at=None,
                     )
                 )
     finally:
-        with engine.begin() as conn:
-            conn.execute(delete(Organization).where(Organization.id.in_([org_id, demo_org_id])))
+        for oid in (org_id, demo_org_id):
+            with tenant_begin(engine, org_id=oid) as conn:
+                conn.execute(delete(Organization).where(Organization.id == oid))
         engine.dispose()
 
 
@@ -258,13 +242,19 @@ def test_memberships_roles_uniqueness_and_cascades() -> None:
             creator_id = _insert_user(conn, label="creator")
             member_id = _insert_user(conn, label="member")
             user_ids.extend([creator_id, member_id])
-            org1 = _insert_org(conn, name="Org One", created_by=creator_id)
-            org2 = _insert_org(conn, name="Org Two", created_by=creator_id)
-            org_ids.extend([org1, org2])
+            role_users = [(role, _insert_user(conn, label=role.value)) for role in ALL_ROLES]
+            user_ids.extend(uid for _, uid in role_users)
 
-            for role in ALL_ROLES:
-                uid = _insert_user(conn, label=role.value)
-                user_ids.append(uid)
+        org1 = uuid.uuid4()
+        org2 = uuid.uuid4()
+        org_ids.extend([org1, org2])
+        m1_id = uuid.uuid4()
+
+        with tenant_begin(engine, org_id=org1, user_id=creator_id) as conn:
+            conn.execute(
+                insert(Organization).values(id=org1, name="Org One", created_by=creator_id)
+            )
+            for role, uid in role_users:
                 conn.execute(
                     insert(Membership).values(
                         id=uuid.uuid4(),
@@ -274,9 +264,6 @@ def test_memberships_roles_uniqueness_and_cascades() -> None:
                         created_by=creator_id,
                     )
                 )
-
-            # Same user may belong to multiple organizations.
-            m1_id = uuid.uuid4()
             conn.execute(
                 insert(Membership).values(
                     id=m1_id,
@@ -285,6 +272,11 @@ def test_memberships_roles_uniqueness_and_cascades() -> None:
                     role="viewer",
                     created_by=creator_id,
                 )
+            )
+
+        with tenant_begin(engine, org_id=org2, user_id=creator_id) as conn:
+            conn.execute(
+                insert(Organization).values(id=org2, name="Org Two", created_by=creator_id)
             )
             conn.execute(
                 insert(Membership).values(
@@ -298,7 +290,7 @@ def test_memberships_roles_uniqueness_and_cascades() -> None:
 
         # Duplicate (org_id, user_id) rejected.
         with pytest.raises(IntegrityError):
-            with engine.begin() as conn:
+            with tenant_begin(engine, org_id=org1) as conn:
                 conn.execute(
                     insert(Membership).values(
                         id=uuid.uuid4(),
@@ -310,7 +302,7 @@ def test_memberships_roles_uniqueness_and_cascades() -> None:
 
         # Duplicate (org_id, id) rejected.
         with pytest.raises(IntegrityError):
-            with engine.begin() as conn:
+            with tenant_begin(engine, org_id=org1) as conn:
                 conn.execute(
                     insert(Membership).values(
                         id=m1_id,
@@ -322,7 +314,7 @@ def test_memberships_roles_uniqueness_and_cascades() -> None:
 
         # Invalid role rejected.
         with pytest.raises(IntegrityError):
-            with engine.begin() as conn:
+            with tenant_begin(engine, org_id=org2) as conn:
                 conn.execute(
                     insert(Membership).values(
                         id=uuid.uuid4(),
@@ -335,7 +327,7 @@ def test_memberships_roles_uniqueness_and_cascades() -> None:
         # Deleting creator sets created_by to NULL without deleting org or membership.
         with engine.begin() as conn:
             conn.execute(delete(User).where(User.id == creator_id))
-        with engine.connect() as conn:
+        with tenant_connect(engine, org_id=org1) as conn:
             org_cb = conn.execute(
                 select(Organization.created_by).where(Organization.id == org1)
             ).scalar_one()
@@ -348,21 +340,22 @@ def test_memberships_roles_uniqueness_and_cascades() -> None:
         # Deleting member cascades to their memberships.
         with engine.begin() as conn:
             conn.execute(delete(User).where(User.id == member_id))
-        with engine.connect() as conn:
+        with tenant_connect(engine, org_id=org1) as conn:
             left = conn.execute(select(Membership.id).where(Membership.user_id == member_id)).all()
             assert left == []
 
         # Deleting organization cascades to its memberships.
-        with engine.begin() as conn:
+        with tenant_begin(engine, org_id=org1) as conn:
             conn.execute(delete(Organization).where(Organization.id == org1))
-        with engine.connect() as conn:
+        with tenant_connect(engine, org_id=org1) as conn:
             remaining = conn.execute(select(Membership.id).where(Membership.org_id == org1)).all()
             assert remaining == []
     finally:
-        with engine.begin() as conn:
-            if org_ids:
-                conn.execute(delete(Organization).where(Organization.id.in_(org_ids)))
-            if user_ids:
+        for oid in org_ids:
+            with tenant_begin(engine, org_id=oid) as conn:
+                conn.execute(delete(Organization).where(Organization.id == oid))
+        if user_ids:
+            with engine.begin() as conn:
                 conn.execute(delete(User).where(User.id.in_(user_ids)))
         engine.dispose()
 
@@ -375,7 +368,10 @@ def test_invites_token_uniqueness_roles_and_cascades() -> None:
     try:
         with engine.begin() as conn:
             user_id = _insert_user(conn, label="inviter")
-            org_id = _insert_org(conn, name="Invite Org", created_by=user_id)
+        with tenant_begin(engine, org_id=org_id, user_id=user_id) as conn:
+            conn.execute(
+                insert(Organization).values(id=org_id, name="Invite Org", created_by=user_id)
+            )
 
             invite_ids: list[uuid.UUID] = []
             first_hash = ""
@@ -403,7 +399,7 @@ def test_invites_token_uniqueness_roles_and_cascades() -> None:
 
         # Duplicate token_hash rejected.
         with pytest.raises(IntegrityError):
-            with engine.begin() as conn:
+            with tenant_begin(engine, org_id=org_id) as conn:
                 conn.execute(
                     insert(Invite).values(
                         id=uuid.uuid4(),
@@ -416,7 +412,7 @@ def test_invites_token_uniqueness_roles_and_cascades() -> None:
 
         # Duplicate (org_id, id) rejected.
         with pytest.raises(IntegrityError):
-            with engine.begin() as conn:
+            with tenant_begin(engine, org_id=org_id) as conn:
                 conn.execute(
                     insert(Invite).values(
                         id=invite_ids[0],
@@ -429,7 +425,7 @@ def test_invites_token_uniqueness_roles_and_cascades() -> None:
 
         # Invalid role rejected.
         with pytest.raises(IntegrityError):
-            with engine.begin() as conn:
+            with tenant_begin(engine, org_id=org_id) as conn:
                 conn.execute(
                     insert(Invite).values(
                         id=uuid.uuid4(),
@@ -443,21 +439,22 @@ def test_invites_token_uniqueness_roles_and_cascades() -> None:
         # Deleting creator sets invites.created_by to NULL.
         with engine.begin() as conn:
             conn.execute(delete(User).where(User.id == user_id))
-        with engine.connect() as conn:
+        with tenant_connect(engine, org_id=org_id) as conn:
             cb = conn.execute(
                 select(Invite.created_by).where(Invite.id == invite_ids[0])
             ).scalar_one()
             assert cb is None
 
         # Deleting organization cascades to invites.
-        with engine.begin() as conn:
+        with tenant_begin(engine, org_id=org_id) as conn:
             conn.execute(delete(Organization).where(Organization.id == org_id))
-        with engine.connect() as conn:
+        with tenant_connect(engine, org_id=org_id) as conn:
             left = conn.execute(select(Invite.id).where(Invite.org_id == org_id)).all()
             assert left == []
     finally:
-        with engine.begin() as conn:
+        with tenant_begin(engine, org_id=org_id) as conn:
             conn.execute(delete(Organization).where(Organization.id == org_id))
+        with engine.begin() as conn:
             conn.execute(delete(User).where(User.id == user_id))
         engine.dispose()
 
@@ -471,7 +468,10 @@ def test_session_active_org_fk_and_on_delete_set_null() -> None:
     try:
         with engine.begin() as conn:
             user_id = _insert_user(conn, label="sessorg")
-            org_id = _insert_org(conn, name="Session Org", created_by=user_id)
+        with tenant_begin(engine, org_id=org_id, user_id=user_id) as conn:
+            conn.execute(
+                insert(Organization).values(id=org_id, name="Session Org", created_by=user_id)
+            )
             conn.execute(
                 insert(Session).values(
                     id=session_id,
@@ -496,7 +496,7 @@ def test_session_active_org_fk_and_on_delete_set_null() -> None:
                 )
 
         # Deleting org sets sessions.active_org_id to NULL without deleting session.
-        with engine.begin() as conn:
+        with tenant_begin(engine, org_id=org_id) as conn:
             conn.execute(delete(Organization).where(Organization.id == org_id))
         with engine.connect() as conn:
             active_org = conn.execute(
@@ -504,7 +504,8 @@ def test_session_active_org_fk_and_on_delete_set_null() -> None:
             ).scalar_one()
             assert active_org is None
     finally:
-        with engine.begin() as conn:
+        with tenant_begin(engine, org_id=org_id) as conn:
             conn.execute(delete(Organization).where(Organization.id == org_id))
+        with engine.begin() as conn:
             conn.execute(delete(User).where(User.id == user_id))
         engine.dispose()

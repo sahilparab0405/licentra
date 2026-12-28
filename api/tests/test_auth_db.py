@@ -17,6 +17,7 @@ from app.core.security import (
     hash_rate_limit_key,
     hash_token,
 )
+from app.core.tenancy import tenant_begin, tenant_connect
 from app.main import create_app
 from app.modules.identity.models import Membership, Organization, Session, User
 
@@ -107,7 +108,8 @@ def test_full_auth_lifecycle_and_rate_limit_on_postgres() -> None:
                     select(Session.active_org_id).where(Session.user_id == user_id)
                 ).scalar_one()
                 assert stored_active_org == org_id
-                stored_role = conn.execute(
+            with tenant_connect(engine, org_id=org_id, user_id=user_id) as tenant_conn:
+                stored_role = tenant_conn.execute(
                     select(Membership.role).where(
                         Membership.org_id == org_id,
                         Membership.user_id == user_id,
@@ -186,9 +188,10 @@ def test_full_auth_lifecycle_and_rate_limit_on_postgres() -> None:
             assert limited.json()["code"] == "rate_limited"
             assert int(limited.headers["retry-after"]) >= 1
     finally:
-        with engine.begin() as conn:
-            if org_id is not None:
+        if org_id is not None:
+            with tenant_begin(engine, org_id=org_id) as conn:
                 conn.execute(delete(Organization).where(Organization.id == org_id))
+        with engine.begin() as conn:
             if user_id is not None:
                 conn.execute(delete(User).where(User.id == user_id))
             conn.execute(delete(RateLimit).where(RateLimit.key_hash == rl_key))

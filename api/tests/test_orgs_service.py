@@ -432,17 +432,26 @@ def test_create_and_accept_invite_hashing_expiry_demo_and_duplicate() -> None:
     user_id = uuid.uuid4()
     sess = _session(user_id, None)
     with (
-        patch("app.modules.identity.repository.consume_invite_atomically", return_value=None),
+        patch(
+            "app.modules.identity.repository.lookup_invite_org_id_by_token_hash",
+            return_value=None,
+        ),
+        patch("app.modules.identity.repository.consume_invite_atomically") as mock_consume_none,
         pytest.raises(ProblemError) as exc_inv,
     ):
         service.accept_invite(engine, sess, token=created.token, now=fixed_now)
     assert exc_inv.value.status_code == 404
     assert exc_inv.value.code == "invite_invalid"
+    assert mock_consume_none.call_count == 0
 
     # Demo org invite acceptance raises 403 (transaction rolls back used_at).
     demo_org = _org(is_demo=True)
     consumed_demo = ConsumedInviteRecord(id=uuid.uuid4(), org_id=demo_org.id, role="viewer")
     with (
+        patch(
+            "app.modules.identity.repository.lookup_invite_org_id_by_token_hash",
+            return_value=demo_org.id,
+        ),
         patch(
             "app.modules.identity.repository.consume_invite_atomically",
             return_value=consumed_demo,
@@ -458,6 +467,10 @@ def test_create_and_accept_invite_hashing_expiry_demo_and_duplicate() -> None:
     existing_mem = _membership(user_id, target_org, Role.VIEWER)
     consumed_ok = ConsumedInviteRecord(id=uuid.uuid4(), org_id=target_org.id, role="manager")
     with (
+        patch(
+            "app.modules.identity.repository.lookup_invite_org_id_by_token_hash",
+            return_value=target_org.id,
+        ),
         patch(
             "app.modules.identity.repository.consume_invite_atomically",
             return_value=consumed_ok,
@@ -624,6 +637,10 @@ def test_failed_invite_acceptance_does_not_create_membership_or_switch_org() -> 
     consumed_demo = ConsumedInviteRecord(id=uuid.uuid4(), org_id=demo_org.id, role="viewer")
     with (
         patch(
+            "app.modules.identity.repository.lookup_invite_org_id_by_token_hash",
+            return_value=demo_org.id,
+        ),
+        patch(
             "app.modules.identity.repository.consume_invite_atomically",
             return_value=consumed_demo,
         ),
@@ -641,6 +658,10 @@ def test_failed_invite_acceptance_does_not_create_membership_or_switch_org() -> 
     existing = _membership(user_id, real_org, Role.VIEWER)
     consumed_ok = ConsumedInviteRecord(id=uuid.uuid4(), org_id=real_org.id, role="manager")
     with (
+        patch(
+            "app.modules.identity.repository.lookup_invite_org_id_by_token_hash",
+            return_value=real_org.id,
+        ),
         patch(
             "app.modules.identity.repository.consume_invite_atomically",
             return_value=consumed_ok,
