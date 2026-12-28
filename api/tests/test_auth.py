@@ -23,8 +23,8 @@ from app.core.security import (
     hash_token,
 )
 from app.main import create_app
-from app.modules.identity import service
-from app.modules.identity.repository import ActiveSessionRecord
+from app.modules.identity import repository, service
+from app.modules.identity.repository import ActiveSessionRecord, UserRecord
 
 _DB_URL = "postgresql+psycopg://licentra_app:pw@127.0.0.1:5432/licentra"
 _PROXY_SECRET = "test-proxy-shared-secret"
@@ -572,3 +572,28 @@ def test_argon2_semaphore_saturation_returns_503() -> None:
     finally:
         for _ in held:
             service._argon2_semaphore.release()
+
+
+def test_get_user_by_email_returns_user_record_from_core_row() -> None:
+    uid = uuid.uuid4()
+    conn = MagicMock()
+    conn.execute.return_value.one_or_none.return_value = (
+        uid,
+        "alice@example.com",
+        "Alice",
+        "$argon2id$fake",
+        True,
+    )
+    record = repository.get_user_by_email(conn, "alice@example.com")
+    assert record == UserRecord(
+        id=uid,
+        email="alice@example.com",
+        display_name="Alice",
+        password_hash="$argon2id$fake",
+        is_active=True,
+    )
+    assert record is not None
+    assert record.password_hash == "$argon2id$fake"
+
+    conn.execute.return_value.one_or_none.return_value = None
+    assert repository.get_user_by_email(conn, "missing@example.com") is None

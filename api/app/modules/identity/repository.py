@@ -8,6 +8,15 @@ from app.modules.identity.models import Session, User
 
 
 @dataclass(frozen=True, slots=True)
+class UserRecord:
+    id: uuid.UUID
+    email: str
+    display_name: str
+    password_hash: str
+    is_active: bool
+
+
+@dataclass(frozen=True, slots=True)
 class ActiveSessionRecord:
     session_id: uuid.UUID
     token_hash: str
@@ -19,9 +28,24 @@ class ActiveSessionRecord:
     is_active: bool
 
 
-def get_user_by_email(conn: Connection, email: str) -> User | None:
-    row = conn.execute(select(User).where(User.email == email)).scalar_one_or_none()
-    return row
+def get_user_by_email(conn: Connection, email: str) -> UserRecord | None:
+    stmt = select(
+        User.id,
+        User.email,
+        User.display_name,
+        User.password_hash,
+        User.is_active,
+    ).where(User.email == email)
+    row = conn.execute(stmt).one_or_none()
+    if row is None:
+        return None
+    return UserRecord(
+        id=row[0],
+        email=str(row[1]),
+        display_name=str(row[2]),
+        password_hash=str(row[3]),
+        is_active=bool(row[4]),
+    )
 
 
 def create_user(
@@ -31,18 +55,15 @@ def create_user(
     email: str,
     display_name: str,
     password_hash: str,
-) -> User:
-    stmt = (
-        insert(User)
-        .values(
+) -> None:
+    conn.execute(
+        insert(User).values(
             id=user_id,
             email=email,
             display_name=display_name,
             password_hash=password_hash,
         )
-        .returning(User)
     )
-    return conn.execute(stmt).scalar_one()
 
 
 def update_user_password_hash(

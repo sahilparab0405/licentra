@@ -89,13 +89,15 @@ def test_full_auth_lifecycle_and_rate_limit_on_postgres() -> None:
 
             # Verify DB stores only hash (not raw token) and Argon2id hash.
             with engine.connect() as conn:
-                user_row = conn.execute(select(User).where(User.id == user_id)).scalar_one()
-                assert user_row.password_hash.startswith("$argon2id$")
-                sess_row = conn.execute(
-                    select(Session).where(Session.user_id == user_id)
+                stored_password_hash = conn.execute(
+                    select(User.password_hash).where(User.id == user_id)
                 ).scalar_one()
-                assert sess_row.token_hash == hash_token(raw_session)
-                assert sess_row.token_hash != raw_session
+                assert stored_password_hash.startswith("$argon2id$")
+                stored_token_hash = conn.execute(
+                    select(Session.token_hash).where(Session.user_id == user_id)
+                ).scalar_one()
+                assert stored_token_hash == hash_token(raw_session)
+                assert stored_token_hash != raw_session
 
             # 2. Case-insensitive duplicate registration rejected
             dup = client.post(
