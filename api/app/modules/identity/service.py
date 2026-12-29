@@ -272,6 +272,17 @@ def _lock_org_and_authorize(
     return org, actor_role
 
 
+def lock_org_and_authorize(
+    conn: Connection,
+    context: ActiveOrgContext,
+    action: Action,
+    *,
+    target_role: Role | str | None = None,
+) -> tuple[OrganizationRecord, Role]:
+    """Lock the active organization row and re-verify the caller's live membership and role."""
+    return _lock_org_and_authorize(conn, context, action, target_role=target_role)
+
+
 def register_user(
     engine: Engine,
     settings: Settings,
