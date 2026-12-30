@@ -145,10 +145,14 @@ jobs:
             exit 1
           fi
 
-          # Verify non-root execution, excluded files, and app.main import without DB/secrets
+          # Verify non-root execution, writable storage dir, excluded files, and app.main import without DB/secrets
           docker run --rm --entrypoint sh licentra-api:ci -c '
             set -eu
             test "$(id -u)" -ne 0
+            test -d /app/data/storage
+            test ! -L /app/data/storage
+            test "$(stat -c "%u:%g:%a" /app/data/storage)" = "$(id -u):$(id -g):700"
+            test -w /app/data/storage
             test -f /app/app/main.py
             test ! -e /app/tests
             test ! -e /app/alembic
@@ -156,6 +160,63 @@ jobs:
             test -z "$(find /app -name ".env*" -print -quit)"
             python -c "import app.main; assert app.main.app.title == \"Licentra API\""
           '
+
+          # Exercise FastAPI lifespan and default local storage write/read/delete as appuser (no DB, no secrets)
+          docker run --rm -i --entrypoint python licentra-api:ci - <<'PY'
+          import asyncio
+          import os
+          from pathlib import Path
+          from app.core.config import Settings
+          from app.main import create_app
+          from app.storage.local import LocalStorageAdapter
+
+
+          async def main() -> None:
+              assert os.geteuid() != 0
+              settings = Settings(
+                  deployment_profile="demo",
+                  demo_enabled=True,
+                  uploads_enabled=False,
+                  registration_enabled=False,
+                  ai_provider="fixture",
+                  proxy_shared_secret="ci-smoke-proxy-placeholder",
+                  secret_key="0" * 32,
+                  database_url="postgresql+psycopg://unused:unused@127.0.0.1:5432/unused",
+              )
+              assert settings.storage_backend == "local"
+              assert settings.storage_local_path == "./data/storage"
+
+              sentinel = object()
+              application = create_app(
+                  settings=settings,
+                  engine=sentinel,
+                  startup_check=lambda _engine: None,
+              )
+              async with application.router.lifespan_context(application):
+                  assert application.state.engine is sentinel
+                  adapter = application.state.storage_adapter
+                  assert isinstance(adapter, LocalStorageAdapter)
+                  expected_root = Path("/app/data/storage").resolve(strict=True)
+                  assert adapter.root == expected_root
+                  key = "smoke/startup-check.bin"
+                  payload = b"licentra-smoke"
+                  adapter.put_bytes(key, payload, content_type="application/octet-stream")
+                  try:
+                      assert adapter.exists(key)
+                      assert adapter.get_bytes(key) == payload
+                  finally:
+                      adapter.delete(key)
+                      smoke_dir = adapter.root / "smoke"
+                      if smoke_dir.exists():
+                          smoke_dir.rmdir()
+                  assert not adapter.exists(key)
+
+              assert application.state.engine is None
+              assert application.state.storage_adapter is None
+
+
+          asyncio.run(main())
+          PY
 
   web:
     runs-on: ubuntu-latest

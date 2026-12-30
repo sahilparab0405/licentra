@@ -16,7 +16,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY app ./app
 
 RUN groupadd --system appuser \
-    && useradd --system --gid appuser --no-create-home --home-dir /app appuser
+    && useradd --system --gid appuser --no-create-home --home-dir /app appuser \
+    && install -d -o appuser -g appuser -m 0700 /app/data /app/data/storage
 
 USER appuser
 
