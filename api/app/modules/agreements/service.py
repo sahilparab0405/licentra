@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import Engine
+from sqlalchemy import Connection, Engine
 
 from app.core.errors import ProblemError
 from app.core.pagination import (
@@ -63,6 +63,17 @@ def _agreement_not_found() -> ProblemError:
         code="agreement_not_found",
         title="Agreement not found",
     )
+
+
+def ensure_agreement_exists(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    agreement_id: uuid.UUID,
+) -> None:
+    """Verify ``agreement_id`` exists in ``org_id`` on the caller's open connection."""
+    if repository.get_agreement_by_id(conn, org_id=org_id, agreement_id=agreement_id) is None:
+        raise _agreement_not_found()
 
 
 def list_agreements(

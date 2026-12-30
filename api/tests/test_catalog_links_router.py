@@ -246,7 +246,7 @@ def test_campaign_creator_repository_sql_conflict_and_org_scoping() -> None:
         and getattr(getattr(repository, n), "__module__", None) == repository.__name__
         and any(v in n.lower() for v in ("delete", "remove", "purge"))
     ]
-    assert repo_deletes == ["delete_campaign_creator_link"]
+    assert repo_deletes == ["delete_asset_agreement_link", "delete_campaign_creator_link"]
     svc_deletes = [
         n
         for n in dir(service)

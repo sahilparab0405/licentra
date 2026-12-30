@@ -18,6 +18,10 @@ class AuditAction(StrEnum):
     CAMPAIGN_CREATOR_LINKED = "campaign_creator.linked"
     CAMPAIGN_CREATOR_UNLINKED = "campaign_creator.unlinked"
     AGREEMENT_CREATED = "agreement.created"
+    ASSET_CREATED = "asset.created"
+    ASSET_UPDATED = "asset.updated"
+    ASSET_AGREEMENT_LINKED = "asset_agreement.linked"
+    ASSET_AGREEMENT_UNLINKED = "asset_agreement.unlinked"
 
 
 class AuditEntityType(StrEnum):
@@ -26,6 +30,8 @@ class AuditEntityType(StrEnum):
     CAMPAIGN = "campaign"
     CAMPAIGN_CREATOR = "campaign_creator"
     AGREEMENT = "agreement"
+    ASSET = "asset"
+    ASSET_AGREEMENT = "asset_agreement"
 
 
 class AuditEventResponse(BaseModel):

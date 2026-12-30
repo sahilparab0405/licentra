@@ -7,7 +7,14 @@ from sqlalchemy import Connection, delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.pagination import DEFAULT_PAGE_LIMIT, Cursor, keyset_desc_filter
-from app.modules.catalog.models import Brand, Campaign, CampaignCreator, Creator
+from app.modules.catalog.models import (
+    Asset,
+    AssetAgreement,
+    Brand,
+    Campaign,
+    CampaignCreator,
+    Creator,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +61,34 @@ class CampaignCreatorRecord:
     org_id: uuid.UUID
     campaign_id: uuid.UUID
     creator_id: uuid.UUID
+    created_at: datetime
+    created_by: uuid.UUID | None
+
+
+@dataclass(frozen=True, slots=True)
+class AssetRecord:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    campaign_id: uuid.UUID
+    creator_id: uuid.UUID
+    type: str
+    title: str
+    external_url: str | None
+    storage_key: str | None
+    sha256: str | None
+    delivered_on: date | None
+    first_published_on: date | None
+    created_at: datetime
+    updated_at: datetime
+    created_by: uuid.UUID | None
+
+
+@dataclass(frozen=True, slots=True)
+class AssetAgreementRecord:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    asset_id: uuid.UUID
+    agreement_id: uuid.UUID
     created_at: datetime
     created_by: uuid.UUID | None
 
@@ -645,3 +680,235 @@ def list_creators_for_campaign(
         .order_by(CampaignCreator.created_at.desc(), CampaignCreator.id.desc())
     )
     return [_creator_from_row(row) for row in conn.execute(stmt).all()]
+
+
+# ---------------------------------------------------------------------------
+# Assets (no hard delete)
+# ---------------------------------------------------------------------------
+
+
+def _asset_from_row(row: Any) -> AssetRecord:
+    return AssetRecord(
+        id=row[0],
+        org_id=row[1],
+        campaign_id=row[2],
+        creator_id=row[3],
+        type=str(row[4]),
+        title=str(row[5]),
+        external_url=str(row[6]) if row[6] is not None else None,
+        storage_key=str(row[7]) if row[7] is not None else None,
+        sha256=str(row[8]) if row[8] is not None else None,
+        delivered_on=row[9],
+        first_published_on=row[10],
+        created_at=row[11],
+        updated_at=row[12],
+        created_by=row[13],
+    )
+
+
+_ASSET_COLUMNS = (
+    Asset.id,
+    Asset.org_id,
+    Asset.campaign_id,
+    Asset.creator_id,
+    Asset.type,
+    Asset.title,
+    Asset.external_url,
+    Asset.storage_key,
+    Asset.sha256,
+    Asset.delivered_on,
+    Asset.first_published_on,
+    Asset.created_at,
+    Asset.updated_at,
+    Asset.created_by,
+)
+
+
+def create_asset(
+    conn: Connection,
+    *,
+    asset_id: uuid.UUID,
+    org_id: uuid.UUID,
+    campaign_id: uuid.UUID,
+    creator_id: uuid.UUID,
+    asset_type: str,
+    title: str,
+    external_url: str | None,
+    storage_key: str | None,
+    sha256: str | None,
+    delivered_on: date | None,
+    first_published_on: date | None,
+    created_by: uuid.UUID | None,
+) -> AssetRecord:
+    stmt = (
+        insert(Asset)
+        .values(
+            id=asset_id,
+            org_id=org_id,
+            campaign_id=campaign_id,
+            creator_id=creator_id,
+            type=asset_type,
+            title=title,
+            external_url=external_url,
+            storage_key=storage_key,
+            sha256=sha256,
+            delivered_on=delivered_on,
+            first_published_on=first_published_on,
+            created_by=created_by,
+        )
+        .returning(*_ASSET_COLUMNS)
+    )
+    return _asset_from_row(conn.execute(stmt).one())
+
+
+def get_asset_by_id(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    asset_id: uuid.UUID,
+) -> AssetRecord | None:
+    stmt = select(*_ASSET_COLUMNS).where(Asset.org_id == org_id, Asset.id == asset_id)
+    row = conn.execute(stmt).one_or_none()
+    return _asset_from_row(row) if row is not None else None
+
+
+def get_asset_for_update(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    asset_id: uuid.UUID,
+) -> AssetRecord | None:
+    stmt = (
+        select(*_ASSET_COLUMNS)
+        .where(Asset.org_id == org_id, Asset.id == asset_id)
+        .with_for_update()
+    )
+    row = conn.execute(stmt).one_or_none()
+    return _asset_from_row(row) if row is not None else None
+
+
+def list_assets(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    campaign_id: uuid.UUID | None = None,
+    creator_id: uuid.UUID | None = None,
+    cursor: Cursor | None = None,
+    limit: int = DEFAULT_PAGE_LIMIT,
+) -> list[AssetRecord]:
+    stmt = select(*_ASSET_COLUMNS).where(Asset.org_id == org_id)
+    if campaign_id is not None:
+        stmt = stmt.where(Asset.campaign_id == campaign_id)
+    if creator_id is not None:
+        stmt = stmt.where(Asset.creator_id == creator_id)
+    if cursor is not None:
+        stmt = stmt.where(keyset_desc_filter(Asset.created_at, Asset.id, cursor))
+    stmt = stmt.order_by(Asset.created_at.desc(), Asset.id.desc()).limit(limit + 1)
+    return [_asset_from_row(row) for row in conn.execute(stmt).all()]
+
+
+def update_asset(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    values: dict[str, Any],
+) -> AssetRecord | None:
+    update_values = {**values, "updated_at": func.now()}
+    stmt = (
+        update(Asset)
+        .where(Asset.org_id == org_id, Asset.id == asset_id)
+        .values(**update_values)
+        .returning(*_ASSET_COLUMNS)
+    )
+    row = conn.execute(stmt).one_or_none()
+    return _asset_from_row(row) if row is not None else None
+
+
+# ---------------------------------------------------------------------------
+# Asset-agreement links (audited link/unlink)
+# ---------------------------------------------------------------------------
+
+
+def _asset_agreement_from_row(row: Any) -> AssetAgreementRecord:
+    return AssetAgreementRecord(
+        id=row[0],
+        org_id=row[1],
+        asset_id=row[2],
+        agreement_id=row[3],
+        created_at=row[4],
+        created_by=row[5],
+    )
+
+
+_ASSET_AGREEMENT_COLUMNS = (
+    AssetAgreement.id,
+    AssetAgreement.org_id,
+    AssetAgreement.asset_id,
+    AssetAgreement.agreement_id,
+    AssetAgreement.created_at,
+    AssetAgreement.created_by,
+)
+
+
+def insert_asset_agreement_if_absent(
+    conn: Connection,
+    *,
+    link_id: uuid.UUID,
+    org_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    agreement_id: uuid.UUID,
+    created_by: uuid.UUID | None,
+) -> AssetAgreementRecord | None:
+    """Insert an asset-agreement link idempotently; return None on unique conflict."""
+    stmt = (
+        pg_insert(AssetAgreement)
+        .values(
+            id=link_id,
+            org_id=org_id,
+            asset_id=asset_id,
+            agreement_id=agreement_id,
+            created_by=created_by,
+        )
+        .on_conflict_do_nothing(constraint="uq_asset_agreements_org_asset_agreement")
+        .returning(*_ASSET_AGREEMENT_COLUMNS)
+    )
+    row = conn.execute(stmt).one_or_none()
+    return _asset_agreement_from_row(row) if row is not None else None
+
+
+def get_asset_agreement_link(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    agreement_id: uuid.UUID,
+) -> AssetAgreementRecord | None:
+    stmt = select(*_ASSET_AGREEMENT_COLUMNS).where(
+        AssetAgreement.org_id == org_id,
+        AssetAgreement.asset_id == asset_id,
+        AssetAgreement.agreement_id == agreement_id,
+    )
+    row = conn.execute(stmt).one_or_none()
+    return _asset_agreement_from_row(row) if row is not None else None
+
+
+def delete_asset_agreement_link(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    agreement_id: uuid.UUID,
+) -> AssetAgreementRecord | None:
+    """Delete one org-scoped asset-agreement link and return it, or None if absent."""
+    stmt = (
+        delete(AssetAgreement)
+        .where(
+            AssetAgreement.org_id == org_id,
+            AssetAgreement.asset_id == asset_id,
+            AssetAgreement.agreement_id == agreement_id,
+        )
+        .returning(*_ASSET_AGREEMENT_COLUMNS)
+    )
+    row = conn.execute(stmt).one_or_none()
+    return _asset_agreement_from_row(row) if row is not None else None

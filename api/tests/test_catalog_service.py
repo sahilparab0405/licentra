@@ -223,7 +223,7 @@ def test_repository_queries_always_filter_by_org_id_and_have_no_deletes() -> Non
         and getattr(getattr(repository, n), "__module__", None) == repository.__name__
         and any(v in n.lower() for v in ("delete", "remove", "purge"))
     ]
-    assert repo_deletes == ["delete_campaign_creator_link"]
+    assert repo_deletes == ["delete_asset_agreement_link", "delete_campaign_creator_link"]
     svc_deletes = [
         n
         for n in dir(service)

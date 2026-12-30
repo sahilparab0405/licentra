@@ -1,5 +1,7 @@
+import re
 import uuid
 from datetime import date, datetime
+from enum import StrEnum
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -9,6 +11,40 @@ from app.modules.identity.schemas import normalize_email
 
 MAX_CREATOR_HANDLES = 25
 MAX_NOTES_LENGTH = 500
+MAX_ASSET_TITLE_LENGTH = 240
+MAX_ASSET_URL_LENGTH = 2000
+MAX_STORAGE_KEY_LENGTH = 512
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+class AssetType(StrEnum):
+    VIDEO = "video"
+    IMAGE = "image"
+    AUDIO = "audio"
+    STORY = "story"
+    CAROUSEL = "carousel"
+    OTHER = "other"
+
+
+def _validate_sha256(raw: str | None) -> str | None:
+    cleaned = _strip_optional(raw)
+    if cleaned is None:
+        return None
+    if not _SHA256_HEX_RE.fullmatch(cleaned):
+        raise ValueError("sha256 must be a lowercase 64-character hexadecimal string.")
+    return cleaned
+
+
+def _validate_storage_key(raw: str | None) -> str | None:
+    cleaned = _strip_optional(raw)
+    if cleaned is None:
+        return None
+    if any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        raise ValueError("storage_key must not contain whitespace or control characters.")
+    if cleaned.startswith("/") or "\\" in cleaned or ".." in cleaned.split("/"):
+        raise ValueError("storage_key must be a safe relative key.")
+    return cleaned
 
 
 def _strip_required(raw: str, *, field_name: str) -> str:
@@ -297,6 +333,125 @@ class CampaignCreatorResponse(BaseModel):
     created_by: uuid.UUID | None
 
 
+class AssetCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    campaign_id: uuid.UUID
+    creator_id: uuid.UUID
+    type: AssetType
+    title: str = Field(min_length=1, max_length=MAX_ASSET_TITLE_LENGTH)
+    external_url: str | None = Field(default=None, max_length=MAX_ASSET_URL_LENGTH)
+    storage_key: str | None = Field(default=None, max_length=MAX_STORAGE_KEY_LENGTH)
+    sha256: str | None = Field(default=None, max_length=64)
+    delivered_on: date | None = None
+    first_published_on: date | None = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        return _strip_required(value, field_name="title")
+
+    @field_validator("external_url")
+    @classmethod
+    def validate_external_url(cls, value: str | None) -> str | None:
+        return _validate_http_url(value)
+
+    @field_validator("storage_key")
+    @classmethod
+    def validate_storage_key(cls, value: str | None) -> str | None:
+        return _validate_storage_key(value)
+
+    @field_validator("sha256")
+    @classmethod
+    def validate_sha256(cls, value: str | None) -> str | None:
+        return _validate_sha256(value)
+
+    @model_validator(mode="after")
+    def validate_location(self) -> "AssetCreateRequest":
+        if self.external_url is not None and self.storage_key is not None:
+            raise ValueError("external_url and storage_key are mutually exclusive.")
+        return self
+
+
+class AssetUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    campaign_id: uuid.UUID | None = None
+    creator_id: uuid.UUID | None = None
+    type: AssetType | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=MAX_ASSET_TITLE_LENGTH)
+    external_url: str | None = Field(default=None, max_length=MAX_ASSET_URL_LENGTH)
+    storage_key: str | None = Field(default=None, max_length=MAX_STORAGE_KEY_LENGTH)
+    sha256: str | None = Field(default=None, max_length=64)
+    delivered_on: date | None = None
+    first_published_on: date | None = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _strip_required(value, field_name="title")
+
+    @field_validator("external_url")
+    @classmethod
+    def validate_external_url(cls, value: str | None) -> str | None:
+        return _validate_http_url(value)
+
+    @field_validator("storage_key")
+    @classmethod
+    def validate_storage_key(cls, value: str | None) -> str | None:
+        return _validate_storage_key(value)
+
+    @field_validator("sha256")
+    @classmethod
+    def validate_sha256(cls, value: str | None) -> str | None:
+        return _validate_sha256(value)
+
+    @model_validator(mode="after")
+    def validate_patch(self) -> "AssetUpdateRequest":
+        if not self.model_fields_set:
+            raise ValueError("At least one field must be provided.")
+        for non_null_field in ("campaign_id", "creator_id", "type", "title"):
+            if non_null_field in self.model_fields_set and getattr(self, non_null_field) is None:
+                raise ValueError(f"{non_null_field} must not be null.")
+        if (
+            "external_url" in self.model_fields_set
+            and "storage_key" in self.model_fields_set
+            and self.external_url is not None
+            and self.storage_key is not None
+        ):
+            raise ValueError("external_url and storage_key are mutually exclusive.")
+        return self
+
+
+class AssetResponse(BaseModel):
+    id: uuid.UUID
+    org_id: uuid.UUID
+    campaign_id: uuid.UUID
+    creator_id: uuid.UUID
+    type: AssetType
+    title: str
+    external_url: str | None
+    storage_key: str | None
+    sha256: str | None
+    delivered_on: date | None
+    first_published_on: date | None
+    created_at: datetime
+    updated_at: datetime
+    created_by: uuid.UUID | None
+
+
+class AssetAgreementResponse(BaseModel):
+    id: uuid.UUID
+    org_id: uuid.UUID
+    asset_id: uuid.UUID
+    agreement_id: uuid.UUID
+    created_at: datetime
+    created_by: uuid.UUID | None
+
+
 BrandListResponse = CursorPage[BrandResponse]
 CreatorListResponse = CursorPage[CreatorResponse]
 CampaignListResponse = CursorPage[CampaignResponse]
+AssetListResponse = CursorPage[AssetResponse]

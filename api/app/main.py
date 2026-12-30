@@ -11,7 +11,12 @@ from app.core.db import check_db_ready, create_db_engine, verify_runtime_role
 from app.core.errors import register_error_handlers
 from app.modules.agreements.router import router as agreements_router
 from app.modules.audit.router import router as audit_router
-from app.modules.catalog.router import brands_router, campaigns_router, creators_router
+from app.modules.catalog.router import (
+    assets_router,
+    brands_router,
+    campaigns_router,
+    creators_router,
+)
 from app.modules.identity.router import invites_router, members_router
 from app.modules.identity.router import router as auth_router
 
@@ -72,6 +77,7 @@ def create_app(
     application.include_router(brands_router)
     application.include_router(creators_router)
     application.include_router(campaigns_router)
+    application.include_router(assets_router)
     application.include_router(agreements_router)
 
     @application.middleware("http")
