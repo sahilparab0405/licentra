@@ -1,25 +1,52 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, Response, UploadFile
 from sqlalchemy import Engine
+from starlette.concurrency import run_in_threadpool
 
+from app.core.config import Settings
+from app.core.errors import ProblemError
 from app.core.pagination import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, MIN_PAGE_LIMIT
 from app.modules.agreements import service
+from app.modules.agreements.pdf_validate import validate_pdf_upload
 from app.modules.agreements.schemas import (
     AgreementCreateRequest,
     AgreementListResponse,
     AgreementResponse,
+    DocumentKind,
+    DocumentResponse,
 )
 from app.modules.identity.dependencies import (
     get_active_org_context,
     get_engine,
+    get_runtime_settings,
     require_csrf_org_permission,
 )
 from app.modules.identity.permissions import Action
 from app.modules.identity.service import ActiveOrgContext
+from app.storage.base import StorageAdapter
 
 router = APIRouter(prefix="/api/v1/agreements", tags=["agreements"])
+documents_router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
+
+_DOWNLOAD_HEADERS: dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "private, no-store",
+    "Content-Disposition": 'attachment; filename="document.pdf"',
+    "Content-Security-Policy": "sandbox",
+}
+
+
+def get_storage_adapter(request: Request) -> StorageAdapter:
+    adapter: StorageAdapter | None = getattr(request.app.state, "storage_adapter", None)
+    if adapter is None:
+        raise ProblemError(
+            status_code=503,
+            code="storage_unavailable",
+            title="Document storage is unavailable",
+        )
+    return adapter
 
 
 @router.get("", status_code=200, response_model=AgreementListResponse)
@@ -52,3 +79,65 @@ def get_agreement(
     context: Annotated[ActiveOrgContext, Depends(get_active_org_context)],
 ) -> AgreementResponse:
     return service.get_agreement(engine, context, agreement_id=agreement_id)
+
+
+@router.post(
+    "/{agreement_id}/documents",
+    status_code=201,
+    response_model=DocumentResponse,
+)
+async def upload_document(
+    agreement_id: uuid.UUID,
+    kind: Annotated[DocumentKind, Form()],
+    file: Annotated[UploadFile, File()],
+    settings: Annotated[Settings, Depends(get_runtime_settings)],
+    engine: Annotated[Engine, Depends(get_engine)],
+    storage: Annotated[StorageAdapter, Depends(get_storage_adapter)],
+    context: Annotated[
+        ActiveOrgContext,
+        Depends(require_csrf_org_permission(Action.UPLOAD_AGREEMENTS)),
+    ],
+    x_request_id: Annotated[str | None, Header(alias="X-Request-ID")] = None,
+) -> DocumentResponse:
+    if not settings.uploads_enabled:
+        raise ProblemError(
+            status_code=403,
+            code="uploads_disabled",
+            title="Document uploads are disabled",
+        )
+    validated_pdf = await validate_pdf_upload(
+        file,
+        max_upload_mb=settings.max_upload_mb,
+        max_pages=settings.max_pages,
+    )
+    return await run_in_threadpool(
+        service.upload_document,
+        engine,
+        context,
+        storage,
+        agreement_id=agreement_id,
+        kind=kind,
+        validated_pdf=validated_pdf,
+        uploads_enabled=settings.uploads_enabled,
+        raw_request_id=x_request_id,
+    )
+
+
+@documents_router.get("/{document_id}", status_code=200, response_model=DocumentResponse)
+def get_document(
+    document_id: uuid.UUID,
+    engine: Annotated[Engine, Depends(get_engine)],
+    context: Annotated[ActiveOrgContext, Depends(get_active_org_context)],
+) -> DocumentResponse:
+    return service.get_document(engine, context, document_id=document_id)
+
+
+@documents_router.get("/{document_id}/file", status_code=200)
+def get_document_file(
+    document_id: uuid.UUID,
+    engine: Annotated[Engine, Depends(get_engine)],
+    storage: Annotated[StorageAdapter, Depends(get_storage_adapter)],
+    context: Annotated[ActiveOrgContext, Depends(get_active_org_context)],
+) -> Response:
+    data = service.get_document_file(engine, context, storage, document_id=document_id)
+    return Response(content=data, media_type="application/pdf", headers=_DOWNLOAD_HEADERS)

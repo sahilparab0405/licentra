@@ -2,17 +2,22 @@ import os
 import re
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DeploymentProfile = Literal["local", "demo", "full"]
 AiProvider = Literal["fixture", "gemini", "disabled"]
+StorageBackend = Literal["local", "s3"]
 
 MIGRATION_URL_ENV = "MIGRATION_DATABASE_URL"
 MIN_SECRET_KEY_LENGTH = 32
 DEMO_SESSION_TTL_SECONDS = 24 * 3600
 DEFAULT_SESSION_TTL_SECONDS = 7 * 24 * 3600
+DEFAULT_MAX_UPLOAD_MB = 10
+DEFAULT_MAX_PAGES = 40
+DEFAULT_STORAGE_LOCAL_PATH = "./data/storage"
 _ENV_KEY_RE = re.compile(rf"^\s*(?:export\s+)?{MIGRATION_URL_ENV}\s*=", re.IGNORECASE)
 _REPO_ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
 
@@ -49,7 +54,11 @@ def assert_migration_url_absent(*, env_file: Path | None = None) -> None:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
+    model_config = SettingsConfigDict(
+        extra="ignore",
+        case_sensitive=False,
+        hide_input_in_errors=True,
+    )
 
     deployment_profile: DeploymentProfile = "local"
     app_origin: str = "http://localhost:5173"
@@ -66,6 +75,16 @@ class Settings(BaseSettings):
     registration_enabled: bool = True
     uploads_enabled: bool = True
     demo_enabled: bool = False
+
+    storage_backend: StorageBackend = "local"
+    storage_local_path: str = DEFAULT_STORAGE_LOCAL_PATH
+    s3_endpoint: str | None = None
+    s3_bucket: str | None = None
+    s3_access_key_id: SecretStr | None = None
+    s3_secret_access_key: SecretStr | None = None
+
+    max_upload_mb: int = DEFAULT_MAX_UPLOAD_MB
+    max_pages: int = DEFAULT_MAX_PAGES
 
     session_ttl_seconds: int | None = None
 
@@ -162,6 +181,57 @@ class Settings(BaseSettings):
                     f"SESSION_TTL_SECONDS must not exceed {DEMO_SESSION_TTL_SECONDS} seconds "
                     "when DEPLOYMENT_PROFILE=demo."
                 )
+
+        if self.max_upload_mb < 1:
+            raise ValueError("MAX_UPLOAD_MB must be at least 1.")
+        if self.max_pages < 1:
+            raise ValueError("MAX_PAGES must be at least 1.")
+
+        raw_local_path = self.storage_local_path.strip()
+        if self.storage_backend == "local" and not raw_local_path:
+            raise ValueError("STORAGE_LOCAL_PATH must be non-empty when STORAGE_BACKEND=local.")
+
+        def _clean_opt(val: str | None, env_name: str) -> str:
+            if val is None or val == "":
+                return ""
+            if not val.strip():
+                raise ValueError(f"{env_name} must not be whitespace-only.")
+            return val.strip()
+
+        def _clean_opt_secret(val: SecretStr | None, env_name: str) -> str:
+            raw = val.get_secret_value() if val is not None else None
+            return _clean_opt(raw, env_name)
+
+        s3_endpoint = _clean_opt(self.s3_endpoint, "S3_ENDPOINT")
+        s3_bucket = _clean_opt(self.s3_bucket, "S3_BUCKET")
+        s3_access = _clean_opt_secret(self.s3_access_key_id, "S3_ACCESS_KEY_ID")
+        s3_secret = _clean_opt_secret(self.s3_secret_access_key, "S3_SECRET_ACCESS_KEY")
+        s3_values = (s3_endpoint, s3_bucket, s3_access, s3_secret)
+
+        if s3_endpoint:
+            parsed_endpoint = urlsplit(s3_endpoint)
+            if (
+                parsed_endpoint.scheme not in ("http", "https")
+                or not parsed_endpoint.hostname
+                or parsed_endpoint.username is not None
+                or parsed_endpoint.password is not None
+            ):
+                raise ValueError("S3_ENDPOINT must be a valid http:// or https:// URL.")
+
+        if self.deployment_profile == "demo":
+            if self.storage_backend != "local":
+                raise ValueError("STORAGE_BACKEND must be local when DEPLOYMENT_PROFILE=demo.")
+            if any(s3_values):
+                raise ValueError("S3 settings must not be configured when DEPLOYMENT_PROFILE=demo.")
+
+        if self.storage_backend == "s3":
+            if not all(s3_values):
+                raise ValueError(
+                    "S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, and S3_SECRET_ACCESS_KEY "
+                    "must all be set when STORAGE_BACKEND=s3."
+                )
+        elif any(s3_values):
+            raise ValueError("S3 settings must not be partially or unexpectedly set for local.")
 
         return self
 

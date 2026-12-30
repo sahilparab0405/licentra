@@ -1,7 +1,9 @@
 import uuid
 from typing import Any
 
+from psycopg.errors import UniqueViolation
 from sqlalchemy import Connection, Engine
+from sqlalchemy.exc import IntegrityError
 
 from app.core.errors import ProblemError
 from app.core.pagination import (
@@ -13,11 +15,15 @@ from app.core.pagination import (
 )
 from app.core.tenancy import tenant_begin, tenant_connect
 from app.modules.agreements import repository
-from app.modules.agreements.repository import AgreementRecord
+from app.modules.agreements.pdf_validate import ValidatedPdf
+from app.modules.agreements.repository import AgreementRecord, DocumentRecord
 from app.modules.agreements.schemas import (
     AgreementCreateRequest,
     AgreementResponse,
     AgreementStatus,
+    DocumentKind,
+    DocumentProcessingStatus,
+    DocumentResponse,
 )
 from app.modules.audit import service as audit_service
 from app.modules.audit.schemas import AuditAction, AuditEntityType
@@ -25,6 +31,12 @@ from app.modules.catalog import service as catalog_service
 from app.modules.identity import service as identity_service
 from app.modules.identity.permissions import Action
 from app.modules.identity.service import ActiveOrgContext
+from app.storage.base import (
+    ObjectNotFoundError,
+    StorageAdapter,
+    StorageError,
+    build_document_storage_key,
+)
 
 
 def _agreement_response(record: AgreementRecord) -> AgreementResponse:
@@ -169,3 +181,231 @@ def create_agreement(
         )
 
     return _agreement_response(created)
+
+
+def _document_response(record: DocumentRecord) -> DocumentResponse:
+    return DocumentResponse(
+        id=record.id,
+        org_id=record.org_id,
+        agreement_id=record.agreement_id,
+        kind=DocumentKind(record.kind),
+        version_no=record.version_no,
+        sha256=record.sha256,
+        page_count=record.page_count,
+        processing_status=DocumentProcessingStatus(record.processing_status),
+        created_at=record.created_at,
+        created_by=record.created_by,
+    )
+
+
+def _document_snapshot(record: DocumentRecord) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "agreement_id": record.agreement_id,
+        "kind": record.kind,
+        "version_no": record.version_no,
+        "sha256": record.sha256,
+        "page_count": record.page_count,
+        "processing_status": record.processing_status,
+    }
+
+
+def _document_not_found() -> ProblemError:
+    return ProblemError(
+        status_code=404,
+        code="document_not_found",
+        title="Document not found",
+    )
+
+
+def _duplicate_document() -> ProblemError:
+    return ProblemError(
+        status_code=409,
+        code="duplicate_document",
+        title="This PDF document has already been uploaded for this agreement",
+    )
+
+
+def _is_unique_violation(exc: IntegrityError, constraint_name: str) -> bool:
+    orig = exc.orig
+    if not isinstance(orig, UniqueViolation):
+        return False
+    diag = getattr(orig, "diag", None)
+    return getattr(diag, "constraint_name", None) == constraint_name
+
+
+def _best_effort_delete(storage: StorageAdapter, storage_key: str) -> None:
+    try:
+        storage.delete(storage_key)
+    except StorageError:
+        pass
+
+
+def upload_document(
+    engine: Engine,
+    context: ActiveOrgContext,
+    storage: StorageAdapter,
+    *,
+    agreement_id: uuid.UUID,
+    kind: DocumentKind,
+    validated_pdf: ValidatedPdf,
+    uploads_enabled: bool,
+    raw_request_id: str | None = None,
+) -> DocumentResponse:
+    """Persist a pre-validated PDF, document row, and audit event safely.
+
+    PDF validation runs before this function is called so no database transaction
+    is held open while parsing untrusted bytes.
+    """
+    if not uploads_enabled:
+        raise ProblemError(
+            status_code=403,
+            code="uploads_disabled",
+            title="Document uploads are disabled",
+        )
+
+    request_id = audit_service.resolve_request_id(raw_request_id)
+    document_id = uuid.uuid4()
+    storage_key: str | None = None
+    stored = False
+
+    try:
+        with tenant_begin(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
+            org, _actor_role = identity_service.lock_org_and_authorize(
+                conn,
+                context,
+                Action.UPLOAD_AGREEMENTS,
+            )
+            agreement = repository.get_agreement_for_update(
+                conn,
+                org_id=org.id,
+                agreement_id=agreement_id,
+            )
+            if agreement is None:
+                raise _agreement_not_found()
+
+            existing = repository.get_document_by_agreement_sha256(
+                conn,
+                org_id=org.id,
+                agreement_id=agreement.id,
+                sha256=validated_pdf.sha256,
+            )
+            if existing is not None:
+                raise _duplicate_document()
+
+            version_no = repository.next_document_version(
+                conn,
+                org_id=org.id,
+                agreement_id=agreement.id,
+            )
+            storage_key = build_document_storage_key(org.id, agreement.id, document_id)
+            try:
+                storage.put_bytes(
+                    storage_key,
+                    validated_pdf.data,
+                    content_type="application/pdf",
+                )
+            except StorageError as exc:
+                raise ProblemError(
+                    status_code=503,
+                    code="storage_unavailable",
+                    title="Document storage is unavailable",
+                ) from exc
+            stored = True
+
+            created = repository.insert_document(
+                conn,
+                document_id=document_id,
+                org_id=org.id,
+                agreement_id=agreement.id,
+                kind=kind.value,
+                version_no=version_no,
+                sha256=validated_pdf.sha256,
+                storage_key=storage_key,
+                page_count=validated_pdf.page_count,
+                processing_status=DocumentProcessingStatus.UPLOADED.value,
+                created_by=context.session.user_id,
+            )
+            audit_service.record_event(
+                conn,
+                org_id=org.id,
+                actor_id=context.session.user_id,
+                action=AuditAction.DOCUMENT_UPLOADED,
+                entity_type=AuditEntityType.DOCUMENT,
+                entity_id=created.id,
+                before=None,
+                after=_document_snapshot(created),
+                request_id=request_id,
+            )
+    except IntegrityError as exc:
+        if stored and storage_key is not None:
+            _best_effort_delete(storage, storage_key)
+        if _is_unique_violation(exc, "uq_documents_org_agreement_sha256"):
+            raise _duplicate_document() from None
+        if _is_unique_violation(exc, "uq_documents_org_agreement_version"):
+            raise ProblemError(
+                status_code=409,
+                code="document_version_conflict",
+                title="Document version conflict; please retry",
+            ) from None
+        raise ProblemError(
+            status_code=500,
+            code="internal_error",
+            title="Document could not be saved",
+        ) from None
+    except BaseException:
+        if stored and storage_key is not None:
+            _best_effort_delete(storage, storage_key)
+        raise
+
+    return _document_response(created)
+
+
+def get_document(
+    engine: Engine,
+    context: ActiveOrgContext,
+    *,
+    document_id: uuid.UUID,
+) -> DocumentResponse:
+    """Retrieve one document's metadata inside the caller's active organization."""
+    with tenant_connect(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
+        record = repository.get_document_by_id(
+            conn,
+            org_id=context.org.id,
+            document_id=document_id,
+        )
+    if record is None:
+        raise _document_not_found()
+    return _document_response(record)
+
+
+def get_document_file(
+    engine: Engine,
+    context: ActiveOrgContext,
+    storage: StorageAdapter,
+    *,
+    document_id: uuid.UUID,
+) -> bytes:
+    """Retrieve private PDF bytes for a tenant-scoped document."""
+    with tenant_connect(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
+        record = repository.get_document_by_id(
+            conn,
+            org_id=context.org.id,
+            document_id=document_id,
+        )
+    if record is None:
+        raise _document_not_found()
+    try:
+        return storage.get_bytes(record.storage_key)
+    except ObjectNotFoundError:
+        raise ProblemError(
+            status_code=404,
+            code="document_file_not_found",
+            title="Document file not found",
+        ) from None
+    except StorageError as exc:
+        raise ProblemError(
+            status_code=503,
+            code="storage_unavailable",
+            title="Document storage is unavailable",
+        ) from exc

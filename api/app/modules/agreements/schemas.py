@@ -18,6 +18,19 @@ class AgreementStatus(StrEnum):
     EXPIRED = "expired"
 
 
+class DocumentKind(StrEnum):
+    BASE = "base"
+    AMENDMENT = "amendment"
+    EXTENSION = "extension"
+
+
+class DocumentProcessingStatus(StrEnum):
+    UPLOADED = "uploaded"
+    PROCESSING = "processing"
+    READY_FOR_REVIEW = "ready_for_review"
+    FAILED = "failed"
+
+
 def _validate_title(raw: str) -> str:
     stripped = raw.strip()
     if not stripped:
@@ -76,3 +89,18 @@ class AgreementResponse(BaseModel):
 
 
 AgreementListResponse = CursorPage[AgreementResponse]
+
+
+class DocumentResponse(BaseModel):
+    """Blueprint-only document metadata; internal storage paths are never exposed."""
+
+    id: uuid.UUID
+    org_id: uuid.UUID
+    agreement_id: uuid.UUID
+    kind: DocumentKind
+    version_no: int
+    sha256: str
+    page_count: int
+    processing_status: DocumentProcessingStatus
+    created_at: datetime
+    created_by: uuid.UUID | None

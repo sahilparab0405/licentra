@@ -26,6 +26,10 @@ web/coverage/
 *.local
 *.tsbuildinfo
 
+# Local document storage
+data/
+api/data/
+
 # OS / editors
 .DS_Store
 Thumbs.db

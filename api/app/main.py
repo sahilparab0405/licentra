@@ -9,6 +9,7 @@ from sqlalchemy import Engine
 from app.core.config import Settings, load_settings
 from app.core.db import check_db_ready, create_db_engine, verify_runtime_role
 from app.core.errors import register_error_handlers
+from app.modules.agreements.router import documents_router
 from app.modules.agreements.router import router as agreements_router
 from app.modules.audit.router import router as audit_router
 from app.modules.catalog.router import (
@@ -19,6 +20,8 @@ from app.modules.catalog.router import (
 )
 from app.modules.identity.router import invites_router, members_router
 from app.modules.identity.router import router as auth_router
+from app.storage.base import StorageAdapter
+from app.storage.factory import build_storage_adapter
 
 StartupCheck = Callable[[Engine], None]
 _PUBLIC_HEALTH_PATH = "/api/v1/healthz"
@@ -35,6 +38,7 @@ def create_app(
     settings: Settings | None = None,
     *,
     engine: Engine | None = None,
+    storage_adapter: StorageAdapter | None = None,
     startup_check: StartupCheck = verify_runtime_role,
 ) -> FastAPI:
     """Create the Licentra FastAPI app with mandatory runtime DB role verification."""
@@ -54,12 +58,18 @@ def create_app(
                 runtime_settings.database_url.get_secret_value().strip(),
                 disable_prepared_statements=runtime_settings.db_disable_prepared_statements,
             )
+        if getattr(application.state, "storage_adapter", None) is None:
+            active_settings = getattr(application.state, "settings", None)
+            if active_settings is not None:
+                application.state.storage_adapter = build_storage_adapter(active_settings)
         try:
             startup_check(runtime_engine)
             application.state.engine = runtime_engine
             yield
         finally:
             application.state.engine = None
+            if storage_adapter is None:
+                application.state.storage_adapter = None
             if settings is None:
                 application.state.settings = None
                 application.state.proxy_shared_secret = None
@@ -69,6 +79,7 @@ def create_app(
     application = FastAPI(title="Licentra API", lifespan=lifespan)
     application.state.settings = settings
     application.state.proxy_shared_secret = _extract_proxy_secret(settings)
+    application.state.storage_adapter = storage_adapter
     register_error_handlers(application)
     application.include_router(auth_router)
     application.include_router(members_router)
@@ -79,6 +90,7 @@ def create_app(
     application.include_router(campaigns_router)
     application.include_router(assets_router)
     application.include_router(agreements_router)
+    application.include_router(documents_router)
 
     @application.middleware("http")
     async def proxy_auth_middleware(

@@ -299,3 +299,108 @@ def test_disable_prepared_statements_passes_prepare_threshold() -> None:
         create_db_engine(_VALID_DB_URL, disable_prepared_statements=True)
         _, kwargs = mock_create.call_args
         assert kwargs["connect_args"] == {"prepare_threshold": None}
+
+
+def test_storage_and_upload_limit_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MIGRATION_DATABASE_URL", raising=False)
+    monkeypatch.setenv("DATABASE_URL", _VALID_DB_URL)
+    settings = load_settings(env_file=None)
+    assert settings.storage_backend == "local"
+    assert settings.storage_local_path == "./data/storage"
+    assert settings.max_upload_mb == 10
+    assert settings.max_pages == 40
+
+
+def test_s3_storage_settings_validation_and_redaction() -> None:
+    valid_s3 = Settings(
+        database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+        storage_backend="s3",
+        s3_endpoint="https://s3.example.invalid",
+        s3_bucket="private-docs",
+        s3_access_key_id="AKIA_FAKE_KEY",  # type: ignore[arg-type]
+        s3_secret_access_key="FAKE_SECRET_VALUE",  # type: ignore[arg-type]
+    )
+    assert valid_s3.storage_backend == "s3"
+    assert "AKIA_FAKE_KEY" not in repr(valid_s3)
+    assert "FAKE_SECRET_VALUE" not in repr(valid_s3)
+
+    # Empty strings (matching .env.example) are treated as unset for local.
+    local_empty_s3 = Settings(
+        database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+        storage_backend="local",
+        s3_endpoint="",
+        s3_bucket="",
+        s3_access_key_id="",  # type: ignore[arg-type]
+        s3_secret_access_key="",  # type: ignore[arg-type]
+    )
+    assert local_empty_s3.storage_backend == "local"
+
+    # Missing required S3 settings fail without leaking secret values.
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(
+            database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+            storage_backend="s3",
+            s3_endpoint="https://s3.example.invalid",
+            s3_secret_access_key="DO_NOT_LEAK_SECRET",  # type: ignore[arg-type]
+        )
+    assert "DO_NOT_LEAK_SECRET" not in str(exc_info.value)
+
+    # Inconsistent S3 config on local backend is rejected.
+    with pytest.raises(ValidationError):
+        Settings(
+            database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+            storage_backend="local",
+            s3_bucket="unexpected-bucket",
+        )
+
+    # Invalid endpoint URLs and whitespace-only values are rejected.
+    for bad_endpoint in ("ftp://s3.example.invalid", "https://", "https://u:p@s3.example.invalid"):
+        with pytest.raises(ValidationError):
+            Settings(
+                database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+                storage_backend="s3",
+                s3_endpoint=bad_endpoint,
+                s3_bucket="b",
+                s3_access_key_id="k",  # type: ignore[arg-type]
+                s3_secret_access_key="s",  # type: ignore[arg-type]
+            )
+
+    with pytest.raises(ValidationError):
+        Settings(
+            database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+            storage_backend="local",
+            storage_local_path="   ",
+        )
+    with pytest.raises(ValidationError):
+        Settings(
+            database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+            storage_backend="local",
+            s3_bucket="   ",
+        )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"max_upload_mb": 0},
+        {"max_upload_mb": -1},
+        {"max_pages": 0},
+        {"max_pages": -5},
+        {"storage_backend": "s3"},
+        {"s3_bucket": "demo-should-reject"},
+    ],
+)
+def test_demo_and_limit_storage_rejections(overrides: dict[str, object]) -> None:
+    kwargs: dict[str, object] = {
+        "database_url": _VALID_DB_URL,
+        "deployment_profile": "demo",
+        "demo_enabled": True,
+        "uploads_enabled": False,
+        "registration_enabled": False,
+        "ai_provider": "fixture",
+        "proxy_shared_secret": _VALID_PROXY_SECRET,
+        "secret_key": _VALID_SECRET_KEY,
+    }
+    kwargs.update(overrides)
+    with pytest.raises(ValidationError):
+        Settings(**kwargs)  # type: ignore[arg-type]

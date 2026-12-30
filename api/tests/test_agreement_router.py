@@ -138,7 +138,7 @@ def _agreement_rec(org_id: uuid.UUID, **overrides: Any) -> AgreementRecord:
     return AgreementRecord(**data)
 
 
-def test_agreement_routes_registered_once_without_patch_delete_or_upload() -> None:
+def test_agreement_routes_registered_once_without_patch_or_delete() -> None:
     app = create_app(
         settings=_make_settings(),
         engine=_fake_engine()[0],
@@ -148,7 +148,7 @@ def test_agreement_routes_registered_once_without_patch_delete_or_upload() -> No
     for route in app.routes:
         path = getattr(route, "path", "")
         methods: set[str] = getattr(route, "methods", set())
-        if path.startswith("/api/v1/agreements"):
+        if path.startswith("/api/v1/agreements") or path.startswith("/api/v1/documents"):
             for method in sorted(methods):
                 route_pairs.append((method, path))
 
@@ -162,6 +162,17 @@ def test_agreement_routes_registered_once_without_patch_delete_or_upload() -> No
     assert agreement_paths == {
         "/api/v1/agreements": ["get", "post"],
         "/api/v1/agreements/{agreement_id}": ["get"],
+        "/api/v1/agreements/{agreement_id}/documents": ["post"],
+    }
+
+    document_paths = {
+        path: sorted(methods.keys())
+        for path, methods in app.openapi()["paths"].items()
+        if path.startswith("/api/v1/documents")
+    }
+    assert document_paths == {
+        "/api/v1/documents/{document_id}": ["get"],
+        "/api/v1/documents/{document_id}/file": ["get"],
     }
 
 
