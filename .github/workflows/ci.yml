@@ -111,6 +111,11 @@ jobs:
         run: |
           test -z "${MIGRATION_DATABASE_URL+x}"
           uv run pytest -v
+      - name: Verify rights_engine properties and 100% branch coverage
+        env:
+          HYPOTHESIS_PROFILE: ci
+        run: |
+          uv run pytest -v --cov=app.rights_engine --cov-branch --cov-report=term-missing --cov-fail-under=100 tests/test_rights_*.py
       - name: Build production Docker image
         working-directory: .
         run: docker build -t licentra-api:ci ./api
