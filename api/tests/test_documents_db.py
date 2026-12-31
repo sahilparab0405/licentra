@@ -700,19 +700,24 @@ def test_t12_audit_atomicity_and_rollback(tmp_path: Path) -> None:
             raw_request_id="req-t12-ok",
         )
         with tenant_connect(app_engine, org_id=org_a, user_id=user_a) as conn:
-            event = conn.execute(
-                select(AuditEvent).where(
+            entity_type, entity_id, request_id, after = conn.execute(
+                select(
+                    AuditEvent.entity_type,
+                    AuditEvent.entity_id,
+                    AuditEvent.request_id,
+                    AuditEvent.after,
+                ).where(
                     AuditEvent.org_id == org_a,
                     AuditEvent.action == AuditAction.DOCUMENT_UPLOADED.value,
                 )
-            ).scalar_one()
-            assert event.entity_type == AuditEntityType.DOCUMENT.value
-            assert event.entity_id == doc.id
-            assert event.request_id == "req-t12-ok"
-            assert event.after is not None
-            assert event.after["sha256"] == ok_pdf.sha256
-            assert event.after["version_no"] == 1
-            assert "storage_key" not in event.after
+            ).one()
+            assert entity_type == AuditEntityType.DOCUMENT.value
+            assert entity_id == doc.id
+            assert request_id == "req-t12-ok"
+            assert after is not None
+            assert after["sha256"] == ok_pdf.sha256
+            assert after["version_no"] == 1
+            assert "storage_key" not in after
 
         # Forced audit failure rolls back document row AND cleans up stored file.
         fail_pdf = _make_validated_pdf(b"fail")
