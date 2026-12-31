@@ -104,3 +104,72 @@ class DocumentResponse(BaseModel):
     processing_status: DocumentProcessingStatus
     created_at: datetime
     created_by: uuid.UUID | None
+
+
+class DocumentUploadResponse(DocumentResponse):
+    """Flat upload response (D1): DocumentResponse fields plus enqueued ``job_id``."""
+
+    job_id: uuid.UUID
+
+
+class DocumentExtractResponse(BaseModel):
+    """Response for ``POST /api/v1/documents/{document_id}/extract`` (D3)."""
+
+    document_id: uuid.UUID
+    job_id: uuid.UUID
+    created: bool
+
+
+class CropBoxResponse(BaseModel):
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+
+class RectResponse(BaseModel):
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+
+class WordBoxResponse(BaseModel):
+    text: str
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+
+class DocumentPageResponse(BaseModel):
+    id: uuid.UUID
+    document_id: uuid.UUID
+    page_no: int
+    width_pt: float
+    height_pt: float
+    rotation: int
+    crop_box: CropBoxResponse
+    text_source: str
+    geometry_version: str
+    created_at: datetime
+
+
+class DocumentPageListResponse(BaseModel):
+    items: list[DocumentPageResponse]
+
+
+class TextBlockResponse(BaseModel):
+    id: uuid.UUID
+    document_id: uuid.UUID
+    page_no: int
+    ordinal: int
+    block_key: str
+    section_label: str | None
+    text: str
+    words: list[WordBoxResponse]
+    bbox: RectResponse | None
+    created_at: datetime
+
+
+TextBlockListResponse = CursorPage[TextBlockResponse]

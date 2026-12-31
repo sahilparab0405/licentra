@@ -32,9 +32,10 @@ from app.core.config import Settings
 from app.core.db import create_db_engine, verify_runtime_role
 from app.core.errors import ProblemError
 from app.core.tenancy import tenant_begin, tenant_connect
+from app.jobs.models import Job
 from app.modules.agreements import repository as agreements_repository
 from app.modules.agreements import service as agreements_service
-from app.modules.agreements.models import Agreement, Document
+from app.modules.agreements.models import Agreement, Document, DocumentPage, TextBlock
 from app.modules.agreements.pdf_validate import ValidatedPdf
 from app.modules.agreements.schemas import (
     AgreementCreateRequest,
@@ -114,8 +115,17 @@ def _cleanup_admin(*, org_ids: list[uuid.UUID], user_ids: list[uuid.UUID]) -> No
     try:
         with admin_engine.begin() as conn:
             if org_ids:
-                # Delete documents before agreements (fk_documents_org_agreement is RESTRICT).
-                for model in (Document, Agreement, Campaign, Creator, Brand):
+                # Explicit reverse-FK deletion order (documents -> agreements is RESTRICT).
+                for model in (
+                    TextBlock,
+                    DocumentPage,
+                    Job,
+                    Document,
+                    Agreement,
+                    Campaign,
+                    Creator,
+                    Brand,
+                ):
                     conn.execute(delete(model).where(model.org_id.in_(org_ids)))
                 conn.execute(delete(Organization).where(Organization.id.in_(org_ids)))
             if user_ids:
@@ -591,6 +601,10 @@ def test_t12_sequential_and_concurrent_version_allocation(tmp_path: Path) -> Non
             )
             assert conn.execute(select(func.count(Document.id))).scalar_one() == 6
             assert (
+                conn.execute(select(func.count(Job.id)).where(Job.org_id == org_a)).scalar_one()
+                == 6
+            )
+            assert (
                 conn.execute(
                     select(func.count(AuditEvent.id)).where(
                         AuditEvent.org_id == org_a,
@@ -739,6 +753,10 @@ def test_t12_audit_atomicity_and_rollback(tmp_path: Path) -> None:
         assert len(list(storage.root.rglob("*.pdf"))) == 1
         with tenant_connect(app_engine, org_id=org_a, user_id=user_a) as conn:
             assert conn.execute(select(func.count(Document.id))).scalar_one() == 1
+            assert (
+                conn.execute(select(func.count(Job.id)).where(Job.org_id == org_a)).scalar_one()
+                == 1
+            )
             assert (
                 conn.execute(
                     select(func.count(AuditEvent.id)).where(

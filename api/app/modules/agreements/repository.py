@@ -3,10 +3,11 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import Connection, func, insert, select
+from sqlalchemy import Connection, delete, func, insert, select, tuple_, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.pagination import DEFAULT_PAGE_LIMIT, Cursor, keyset_desc_filter
-from app.modules.agreements.models import Agreement, Document
+from app.modules.agreements.models import Agreement, Document, DocumentPage, TextBlock
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,3 +297,242 @@ def insert_document(
         .returning(*_document_columns())
     )
     return _document_from_row(conn.execute(stmt).one())
+
+
+def update_document_processing_status(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+    processing_status: str,
+) -> bool:
+    """Update ``documents.processing_status`` strictly scoped to ``org_id``."""
+    result = conn.execute(
+        update(Document)
+        .where(
+            Document.org_id == org_id,
+            Document.id == document_id,
+        )
+        .values(processing_status=processing_status)
+    )
+    return result.rowcount == 1
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentPageRecord:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    document_id: uuid.UUID
+    page_no: int
+    width_pt: float
+    height_pt: float
+    rotation: int
+    crop_box: dict[str, float]
+    text_source: str
+    geometry_version: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class TextBlockRecord:
+    id: uuid.UUID
+    org_id: uuid.UUID
+    document_id: uuid.UUID
+    page_no: int
+    ordinal: int
+    block_key: str
+    section_label: str | None
+    text: str
+    words: list[dict[str, object]]
+    bbox: dict[str, float] | None
+    created_at: datetime
+
+
+def upsert_document_pages(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+    pages: list[dict[str, Any]],
+) -> None:
+    """Idempotently upsert extracted physical pages for ``(org_id, document_id)``."""
+    for page in pages:
+        stmt = (
+            pg_insert(DocumentPage)
+            .values(
+                id=uuid.uuid4(),
+                org_id=org_id,
+                document_id=document_id,
+                page_no=page["page_no"],
+                width_pt=page["width_pt"],
+                height_pt=page["height_pt"],
+                rotation=page["rotation"],
+                crop_box=page["crop_box"],
+                text_source=page["text_source"],
+                geometry_version=page["geometry_version"],
+                created_by=None,
+            )
+            .on_conflict_do_update(
+                constraint="uq_document_pages_org_document_page",
+                set_={
+                    "width_pt": page["width_pt"],
+                    "height_pt": page["height_pt"],
+                    "rotation": page["rotation"],
+                    "crop_box": page["crop_box"],
+                    "text_source": page["text_source"],
+                    "geometry_version": page["geometry_version"],
+                },
+            )
+        )
+        conn.execute(stmt)
+
+
+def replace_document_text_blocks(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+    blocks: list[dict[str, Any]],
+) -> None:
+    """Idempotently upsert current blocks and delete any stale blocks for the document."""
+    current_keys: list[str] = []
+    for block in blocks:
+        current_keys.append(str(block["block_key"]))
+        stmt = (
+            pg_insert(TextBlock)
+            .values(
+                id=uuid.uuid4(),
+                org_id=org_id,
+                document_id=document_id,
+                page_no=block["page_no"],
+                ordinal=block["ordinal"],
+                block_key=block["block_key"],
+                section_label=block["section_label"],
+                text=block["text"],
+                words=block["words"],
+                bbox=block["bbox"],
+                created_by=None,
+            )
+            .on_conflict_do_update(
+                constraint="uq_text_blocks_org_document_block_key",
+                set_={
+                    "page_no": block["page_no"],
+                    "ordinal": block["ordinal"],
+                    "section_label": block["section_label"],
+                    "text": block["text"],
+                    "words": block["words"],
+                    "bbox": block["bbox"],
+                },
+            )
+        )
+        conn.execute(stmt)
+
+    if current_keys:
+        conn.execute(
+            delete(TextBlock).where(
+                TextBlock.org_id == org_id,
+                TextBlock.document_id == document_id,
+                TextBlock.block_key.notin_(current_keys),
+            )
+        )
+    else:
+        conn.execute(
+            delete(TextBlock).where(
+                TextBlock.org_id == org_id,
+                TextBlock.document_id == document_id,
+            )
+        )
+
+
+def list_document_pages(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+) -> list[DocumentPageRecord]:
+    """List physical page geometry rows ordered by ``page_no ASC``."""
+    stmt = (
+        select(
+            DocumentPage.id,
+            DocumentPage.org_id,
+            DocumentPage.document_id,
+            DocumentPage.page_no,
+            DocumentPage.width_pt,
+            DocumentPage.height_pt,
+            DocumentPage.rotation,
+            DocumentPage.crop_box,
+            DocumentPage.text_source,
+            DocumentPage.geometry_version,
+            DocumentPage.created_at,
+        )
+        .where(
+            DocumentPage.org_id == org_id,
+            DocumentPage.document_id == document_id,
+        )
+        .order_by(DocumentPage.page_no.asc())
+    )
+    return [
+        DocumentPageRecord(
+            id=row[0],
+            org_id=row[1],
+            document_id=row[2],
+            page_no=int(row[3]),
+            width_pt=float(row[4]),
+            height_pt=float(row[5]),
+            rotation=int(row[6]),
+            crop_box=dict(row[7]),
+            text_source=str(row[8]),
+            geometry_version=str(row[9]),
+            created_at=row[10],
+        )
+        for row in conn.execute(stmt).all()
+    ]
+
+
+def list_document_blocks(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+    page_no: int | None = None,
+    after: tuple[int, int] | None = None,
+    limit: int = DEFAULT_PAGE_LIMIT,
+) -> list[TextBlockRecord]:
+    """List up to ``limit + 1`` blocks ordered by ``(page_no ASC, ordinal ASC)``."""
+    stmt = select(
+        TextBlock.id,
+        TextBlock.org_id,
+        TextBlock.document_id,
+        TextBlock.page_no,
+        TextBlock.ordinal,
+        TextBlock.block_key,
+        TextBlock.section_label,
+        TextBlock.text,
+        TextBlock.words,
+        TextBlock.bbox,
+        TextBlock.created_at,
+    ).where(
+        TextBlock.org_id == org_id,
+        TextBlock.document_id == document_id,
+    )
+    if page_no is not None:
+        stmt = stmt.where(TextBlock.page_no == page_no)
+    if after is not None:
+        stmt = stmt.where(tuple_(TextBlock.page_no, TextBlock.ordinal) > after)
+    stmt = stmt.order_by(TextBlock.page_no.asc(), TextBlock.ordinal.asc()).limit(limit + 1)
+    return [
+        TextBlockRecord(
+            id=row[0],
+            org_id=row[1],
+            document_id=row[2],
+            page_no=int(row[3]),
+            ordinal=int(row[4]),
+            block_key=str(row[5]),
+            section_label=str(row[6]) if row[6] is not None else None,
+            text=str(row[7]),
+            words=list(row[8]),
+            bbox=dict(row[9]) if row[9] is not None else None,
+            created_at=row[10],
+        )
+        for row in conn.execute(stmt).all()
+    ]

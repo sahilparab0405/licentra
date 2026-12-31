@@ -1,3 +1,7 @@
+import base64
+import binascii
+import json
+import logging
 import uuid
 from typing import Any
 
@@ -14,16 +18,32 @@ from app.core.pagination import (
     normalize_limit,
 )
 from app.core.tenancy import tenant_begin, tenant_connect
+from app.jobs import queue as job_queue
+from app.jobs.worker import EmbeddedJobWorker
 from app.modules.agreements import repository
 from app.modules.agreements.pdf_validate import ValidatedPdf
-from app.modules.agreements.repository import AgreementRecord, DocumentRecord
+from app.modules.agreements.processor import PROCESS_DOCUMENT_JOB_TYPE, document_job_dedupe_key
+from app.modules.agreements.repository import (
+    AgreementRecord,
+    DocumentPageRecord,
+    DocumentRecord,
+    TextBlockRecord,
+)
 from app.modules.agreements.schemas import (
     AgreementCreateRequest,
     AgreementResponse,
     AgreementStatus,
+    CropBoxResponse,
+    DocumentExtractResponse,
     DocumentKind,
+    DocumentPageListResponse,
+    DocumentPageResponse,
     DocumentProcessingStatus,
     DocumentResponse,
+    DocumentUploadResponse,
+    RectResponse,
+    TextBlockResponse,
+    WordBoxResponse,
 )
 from app.modules.audit import service as audit_service
 from app.modules.audit.schemas import AuditAction, AuditEntityType
@@ -241,6 +261,96 @@ def _best_effort_delete(storage: StorageAdapter, storage_key: str) -> None:
         pass
 
 
+logger = logging.getLogger("licentra.agreements.service")
+_MAX_BLOCK_CURSOR_LENGTH = 256
+
+
+def _safe_wake_worker(worker: EmbeddedJobWorker | None) -> None:
+    if worker is None:
+        return
+    try:
+        worker.wake()
+    except Exception as exc:
+        logger.warning("worker_wake_failed error_type=%s", type(exc).__name__)
+
+
+def _encode_block_cursor(page_no: int, ordinal: int) -> str:
+    raw = json.dumps({"p": page_no, "o": ordinal}, separators=(",", ":"), sort_keys=True).encode(
+        "utf-8"
+    )
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _decode_block_cursor(raw: str) -> tuple[int, int]:
+    invalid = ProblemError(
+        status_code=400,
+        code="invalid_cursor",
+        title="Invalid pagination cursor",
+    )
+    if not raw or len(raw) > _MAX_BLOCK_CURSOR_LENGTH or raw != raw.strip():
+        raise invalid
+    padded = raw + ("=" * ((-len(raw)) % 4))
+    try:
+        decoded = base64.b64decode(padded.encode("ascii"), altchars=b"-_", validate=True)
+        parsed: Any = json.loads(decoded.decode("utf-8"))
+    except (UnicodeEncodeError, UnicodeDecodeError, binascii.Error, ValueError):
+        raise invalid from None
+    if not isinstance(parsed, dict) or set(parsed.keys()) != {"p", "o"}:
+        raise invalid
+    page_no = parsed["p"]
+    ordinal = parsed["o"]
+    if (
+        isinstance(page_no, bool)
+        or not isinstance(page_no, int)
+        or page_no < 1
+        or isinstance(ordinal, bool)
+        or not isinstance(ordinal, int)
+        or ordinal < 1
+    ):
+        raise invalid
+    return (page_no, ordinal)
+
+
+def _page_response(record: DocumentPageRecord) -> DocumentPageResponse:
+    return DocumentPageResponse(
+        id=record.id,
+        document_id=record.document_id,
+        page_no=record.page_no,
+        width_pt=record.width_pt,
+        height_pt=record.height_pt,
+        rotation=record.rotation,
+        crop_box=CropBoxResponse(**record.crop_box),
+        text_source=record.text_source,
+        geometry_version=record.geometry_version,
+        created_at=record.created_at,
+    )
+
+
+def _block_response(record: TextBlockRecord) -> TextBlockResponse:
+    words = [
+        WordBoxResponse(
+            text=str(w["text"]),
+            x0=float(w["x0"]),  # type: ignore[arg-type]
+            y0=float(w["y0"]),  # type: ignore[arg-type]
+            x1=float(w["x1"]),  # type: ignore[arg-type]
+            y1=float(w["y1"]),  # type: ignore[arg-type]
+        )
+        for w in record.words
+    ]
+    return TextBlockResponse(
+        id=record.id,
+        document_id=record.document_id,
+        page_no=record.page_no,
+        ordinal=record.ordinal,
+        block_key=record.block_key,
+        section_label=record.section_label,
+        text=record.text,
+        words=words,
+        bbox=RectResponse(**record.bbox) if record.bbox is not None else None,
+        created_at=record.created_at,
+    )
+
+
 def upload_document(
     engine: Engine,
     context: ActiveOrgContext,
@@ -250,12 +360,14 @@ def upload_document(
     kind: DocumentKind,
     validated_pdf: ValidatedPdf,
     uploads_enabled: bool,
+    job_worker: EmbeddedJobWorker | None = None,
     raw_request_id: str | None = None,
-) -> DocumentResponse:
-    """Persist a pre-validated PDF, document row, and audit event safely.
+) -> DocumentUploadResponse:
+    """Persist a pre-validated PDF, document row, audit event, and job safely.
 
-    PDF validation runs before this function is called so no database transaction
-    is held open while parsing untrusted bytes.
+    No database transaction is held open during PDF validation or storage I/O.
+    Cleanup deletes this attempt's unique UUID4 object only when database
+    rollback is definitive (never on ambiguous commit outcomes).
     """
     if not uploads_enabled:
         raise ProblemError(
@@ -265,80 +377,113 @@ def upload_document(
         )
 
     request_id = audit_service.resolve_request_id(raw_request_id)
+
+    # Short read-only preflight before touching storage.
+    with tenant_connect(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
+        preflight_agreement = repository.get_agreement_by_id(
+            conn,
+            org_id=context.org.id,
+            agreement_id=agreement_id,
+        )
+        if preflight_agreement is None:
+            raise _agreement_not_found()
+        preflight_existing = repository.get_document_by_agreement_sha256(
+            conn,
+            org_id=context.org.id,
+            agreement_id=agreement_id,
+            sha256=validated_pdf.sha256,
+        )
+        if preflight_existing is not None:
+            raise _duplicate_document()
+
+    # Upload to private storage OUTSIDE any database transaction using a fresh UUID4 key.
     document_id = uuid.uuid4()
-    storage_key: str | None = None
-    stored = False
+    storage_key = build_document_storage_key(context.org.id, agreement_id, document_id)
+    try:
+        storage.put_bytes(
+            storage_key,
+            validated_pdf.data,
+            content_type="application/pdf",
+        )
+    except StorageError as exc:
+        raise ProblemError(
+            status_code=503,
+            code="storage_unavailable",
+            title="Document storage is unavailable",
+        ) from exc
+    stored = True
+    definitive_rollback = False
+    committed = False
 
     try:
         with tenant_begin(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
-            org, _actor_role = identity_service.lock_org_and_authorize(
-                conn,
-                context,
-                Action.UPLOAD_AGREEMENTS,
-            )
-            agreement = repository.get_agreement_for_update(
-                conn,
-                org_id=org.id,
-                agreement_id=agreement_id,
-            )
-            if agreement is None:
-                raise _agreement_not_found()
-
-            existing = repository.get_document_by_agreement_sha256(
-                conn,
-                org_id=org.id,
-                agreement_id=agreement.id,
-                sha256=validated_pdf.sha256,
-            )
-            if existing is not None:
-                raise _duplicate_document()
-
-            version_no = repository.next_document_version(
-                conn,
-                org_id=org.id,
-                agreement_id=agreement.id,
-            )
-            storage_key = build_document_storage_key(org.id, agreement.id, document_id)
             try:
-                storage.put_bytes(
-                    storage_key,
-                    validated_pdf.data,
-                    content_type="application/pdf",
+                org, _actor_role = identity_service.lock_org_and_authorize(
+                    conn,
+                    context,
+                    Action.UPLOAD_AGREEMENTS,
                 )
-            except StorageError as exc:
-                raise ProblemError(
-                    status_code=503,
-                    code="storage_unavailable",
-                    title="Document storage is unavailable",
-                ) from exc
-            stored = True
+                agreement = repository.get_agreement_for_update(
+                    conn,
+                    org_id=org.id,
+                    agreement_id=agreement_id,
+                )
+                if agreement is None:
+                    raise _agreement_not_found()
 
-            created = repository.insert_document(
-                conn,
-                document_id=document_id,
-                org_id=org.id,
-                agreement_id=agreement.id,
-                kind=kind.value,
-                version_no=version_no,
-                sha256=validated_pdf.sha256,
-                storage_key=storage_key,
-                page_count=validated_pdf.page_count,
-                processing_status=DocumentProcessingStatus.UPLOADED.value,
-                created_by=context.session.user_id,
-            )
-            audit_service.record_event(
-                conn,
-                org_id=org.id,
-                actor_id=context.session.user_id,
-                action=AuditAction.DOCUMENT_UPLOADED,
-                entity_type=AuditEntityType.DOCUMENT,
-                entity_id=created.id,
-                before=None,
-                after=_document_snapshot(created),
-                request_id=request_id,
-            )
+                existing = repository.get_document_by_agreement_sha256(
+                    conn,
+                    org_id=org.id,
+                    agreement_id=agreement.id,
+                    sha256=validated_pdf.sha256,
+                )
+                if existing is not None:
+                    raise _duplicate_document()
+
+                version_no = repository.next_document_version(
+                    conn,
+                    org_id=org.id,
+                    agreement_id=agreement.id,
+                )
+                created = repository.insert_document(
+                    conn,
+                    document_id=document_id,
+                    org_id=org.id,
+                    agreement_id=agreement.id,
+                    kind=kind.value,
+                    version_no=version_no,
+                    sha256=validated_pdf.sha256,
+                    storage_key=storage_key,
+                    page_count=validated_pdf.page_count,
+                    processing_status=DocumentProcessingStatus.UPLOADED.value,
+                    created_by=context.session.user_id,
+                )
+                audit_service.record_event(
+                    conn,
+                    org_id=org.id,
+                    actor_id=context.session.user_id,
+                    action=AuditAction.DOCUMENT_UPLOADED,
+                    entity_type=AuditEntityType.DOCUMENT,
+                    entity_id=created.id,
+                    before=None,
+                    after=_document_snapshot(created),
+                    request_id=request_id,
+                )
+                enqueue = job_queue.enqueue_job(
+                    conn,
+                    org_id=org.id,
+                    job_type=PROCESS_DOCUMENT_JOB_TYPE,
+                    payload={"document_id": str(created.id)},
+                    dedupe_key=document_job_dedupe_key(created.id),
+                    created_by=context.session.user_id,
+                )
+            except BaseException:
+                # Exception occurred inside the transaction body before COMMIT was attempted.
+                definitive_rollback = True
+                raise
+        committed = True
     except IntegrityError as exc:
-        if stored and storage_key is not None:
+        if stored and definitive_rollback and not committed:
             _best_effort_delete(storage, storage_key)
         if _is_unique_violation(exc, "uq_documents_org_agreement_sha256"):
             raise _duplicate_document() from None
@@ -354,11 +499,114 @@ def upload_document(
             title="Document could not be saved",
         ) from None
     except BaseException:
-        if stored and storage_key is not None:
+        if stored and definitive_rollback and not committed:
             _best_effort_delete(storage, storage_key)
         raise
 
-    return _document_response(created)
+    _safe_wake_worker(job_worker)
+    doc_resp = _document_response(created)
+    return DocumentUploadResponse(**doc_resp.model_dump(), job_id=enqueue.job_id)
+
+
+def request_document_extraction(
+    engine: Engine,
+    context: ActiveOrgContext,
+    *,
+    document_id: uuid.UUID,
+    job_worker: EmbeddedJobWorker | None = None,
+) -> DocumentExtractResponse:
+    """Start or retry ``process_document`` for an active-org document (D2, D3, D4)."""
+    with tenant_begin(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
+        org, _actor_role = identity_service.lock_org_and_authorize(
+            conn,
+            context,
+            Action.UPLOAD_AGREEMENTS,
+        )
+        record = repository.get_document_by_id(
+            conn,
+            org_id=org.id,
+            document_id=document_id,
+        )
+        if record is None:
+            raise _document_not_found()
+        enqueue = job_queue.enqueue_job(
+            conn,
+            org_id=org.id,
+            job_type=PROCESS_DOCUMENT_JOB_TYPE,
+            payload={"document_id": str(record.id)},
+            dedupe_key=document_job_dedupe_key(record.id),
+            created_by=context.session.user_id,
+        )
+        if enqueue.created:
+            repository.update_document_processing_status(
+                conn,
+                org_id=org.id,
+                document_id=record.id,
+                processing_status=DocumentProcessingStatus.UPLOADED.value,
+            )
+
+    if enqueue.created:
+        _safe_wake_worker(job_worker)
+    return DocumentExtractResponse(
+        document_id=record.id,
+        job_id=enqueue.job_id,
+        created=enqueue.created,
+    )
+
+
+def list_document_pages(
+    engine: Engine,
+    context: ActiveOrgContext,
+    *,
+    document_id: uuid.UUID,
+) -> DocumentPageListResponse:
+    """List physical page geometry rows for an active-org document."""
+    with tenant_connect(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
+        doc = repository.get_document_by_id(conn, org_id=context.org.id, document_id=document_id)
+        if doc is None:
+            raise _document_not_found()
+        rows = repository.list_document_pages(
+            conn,
+            org_id=context.org.id,
+            document_id=document_id,
+        )
+    return DocumentPageListResponse(items=[_page_response(r) for r in rows])
+
+
+def list_document_blocks(
+    engine: Engine,
+    context: ActiveOrgContext,
+    *,
+    document_id: uuid.UUID,
+    page_no: int | None = None,
+    cursor: str | None = None,
+    limit: int = DEFAULT_PAGE_LIMIT,
+) -> CursorPage[TextBlockResponse]:
+    """List cursor-paginated text blocks in reading order ``(page_no, ordinal)`` (D5)."""
+    resolved_limit = normalize_limit(limit)
+    after = _decode_block_cursor(cursor) if cursor is not None else None
+    with tenant_connect(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
+        doc = repository.get_document_by_id(conn, org_id=context.org.id, document_id=document_id)
+        if doc is None:
+            raise _document_not_found()
+        rows = repository.list_document_blocks(
+            conn,
+            org_id=context.org.id,
+            document_id=document_id,
+            page_no=page_no,
+            after=after,
+            limit=resolved_limit,
+        )
+    has_more = len(rows) > resolved_limit
+    page_rows = rows[:resolved_limit]
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = _encode_block_cursor(last.page_no, last.ordinal)
+    return CursorPage[TextBlockResponse](
+        items=[_block_response(r) for r in page_rows],
+        next_cursor=next_cursor,
+    )
 
 
 def get_document(

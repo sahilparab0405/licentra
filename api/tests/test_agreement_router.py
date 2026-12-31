@@ -172,7 +172,10 @@ def test_agreement_routes_registered_once_without_patch_or_delete() -> None:
     }
     assert document_paths == {
         "/api/v1/documents/{document_id}": ["get"],
+        "/api/v1/documents/{document_id}/blocks": ["get"],
+        "/api/v1/documents/{document_id}/extract": ["post"],
         "/api/v1/documents/{document_id}/file": ["get"],
+        "/api/v1/documents/{document_id}/pages": ["get"],
     }
 
 

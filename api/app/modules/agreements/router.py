@@ -8,14 +8,19 @@ from starlette.concurrency import run_in_threadpool
 from app.core.config import Settings
 from app.core.errors import ProblemError
 from app.core.pagination import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, MIN_PAGE_LIMIT
+from app.jobs.worker import EmbeddedJobWorker
 from app.modules.agreements import service
 from app.modules.agreements.pdf_validate import validate_pdf_upload
 from app.modules.agreements.schemas import (
     AgreementCreateRequest,
     AgreementListResponse,
     AgreementResponse,
+    DocumentExtractResponse,
     DocumentKind,
+    DocumentPageListResponse,
     DocumentResponse,
+    DocumentUploadResponse,
+    TextBlockListResponse,
 )
 from app.modules.identity.dependencies import (
     get_active_org_context,
@@ -47,6 +52,11 @@ def get_storage_adapter(request: Request) -> StorageAdapter:
             title="Document storage is unavailable",
         )
     return adapter
+
+
+def get_job_worker(request: Request) -> EmbeddedJobWorker | None:
+    worker: EmbeddedJobWorker | None = getattr(request.app.state, "job_worker", None)
+    return worker
 
 
 @router.get("", status_code=200, response_model=AgreementListResponse)
@@ -83,8 +93,8 @@ def get_agreement(
 
 @router.post(
     "/{agreement_id}/documents",
-    status_code=201,
-    response_model=DocumentResponse,
+    status_code=202,
+    response_model=DocumentUploadResponse,
 )
 async def upload_document(
     agreement_id: uuid.UUID,
@@ -93,12 +103,13 @@ async def upload_document(
     settings: Annotated[Settings, Depends(get_runtime_settings)],
     engine: Annotated[Engine, Depends(get_engine)],
     storage: Annotated[StorageAdapter, Depends(get_storage_adapter)],
+    worker: Annotated[EmbeddedJobWorker | None, Depends(get_job_worker)],
     context: Annotated[
         ActiveOrgContext,
         Depends(require_csrf_org_permission(Action.UPLOAD_AGREEMENTS)),
     ],
     x_request_id: Annotated[str | None, Header(alias="X-Request-ID")] = None,
-) -> DocumentResponse:
+) -> DocumentUploadResponse:
     if not settings.uploads_enabled:
         raise ProblemError(
             status_code=403,
@@ -119,6 +130,7 @@ async def upload_document(
         kind=kind,
         validated_pdf=validated_pdf,
         uploads_enabled=settings.uploads_enabled,
+        job_worker=worker,
         raw_request_id=x_request_id,
     )
 
@@ -141,3 +153,61 @@ def get_document_file(
 ) -> Response:
     data = service.get_document_file(engine, context, storage, document_id=document_id)
     return Response(content=data, media_type="application/pdf", headers=_DOWNLOAD_HEADERS)
+
+
+@documents_router.post(
+    "/{document_id}/extract",
+    status_code=202,
+    response_model=DocumentExtractResponse,
+)
+def extract_document(
+    document_id: uuid.UUID,
+    engine: Annotated[Engine, Depends(get_engine)],
+    worker: Annotated[EmbeddedJobWorker | None, Depends(get_job_worker)],
+    context: Annotated[
+        ActiveOrgContext,
+        Depends(require_csrf_org_permission(Action.UPLOAD_AGREEMENTS)),
+    ],
+) -> DocumentExtractResponse:
+    return service.request_document_extraction(
+        engine,
+        context,
+        document_id=document_id,
+        job_worker=worker,
+    )
+
+
+@documents_router.get(
+    "/{document_id}/pages",
+    status_code=200,
+    response_model=DocumentPageListResponse,
+)
+def list_document_pages(
+    document_id: uuid.UUID,
+    engine: Annotated[Engine, Depends(get_engine)],
+    context: Annotated[ActiveOrgContext, Depends(get_active_org_context)],
+) -> DocumentPageListResponse:
+    return service.list_document_pages(engine, context, document_id=document_id)
+
+
+@documents_router.get(
+    "/{document_id}/blocks",
+    status_code=200,
+    response_model=TextBlockListResponse,
+)
+def list_document_blocks(
+    document_id: uuid.UUID,
+    engine: Annotated[Engine, Depends(get_engine)],
+    context: Annotated[ActiveOrgContext, Depends(get_active_org_context)],
+    page_no: Annotated[int | None, Query(ge=1)] = None,
+    cursor: str | None = None,
+    limit: Annotated[int, Query(ge=MIN_PAGE_LIMIT, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
+) -> TextBlockListResponse:
+    return service.list_document_blocks(
+        engine,
+        context,
+        document_id=document_id,
+        page_no=page_no,
+        cursor=cursor,
+        limit=limit,
+    )

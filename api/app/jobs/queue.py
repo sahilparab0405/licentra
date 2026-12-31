@@ -213,6 +213,29 @@ def advance_job_stage(
 ) -> None:
     """Record the current pipeline stage only if the caller still holds ``lease_token``."""
     with tenant_begin(engine, org_id=org_id) as conn:
+        assert_job_lease_held(
+            conn,
+            org_id=org_id,
+            job_id=job_id,
+            lease_token=lease_token,
+            stage=stage,
+        )
+
+
+def assert_job_lease_held(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    job_id: uuid.UUID,
+    lease_token: uuid.UUID,
+    stage: JobStage | None = None,
+) -> None:
+    """Lock and verify ``lease_token`` inside the caller's open tenant transaction.
+
+    Raises :class:`LeaseLostError` when the job is no longer running under
+    ``lease_token``, rolling back any dependent writes in the same transaction.
+    """
+    if stage is not None:
         result = conn.execute(
             update(Job)
             .where(
@@ -223,8 +246,22 @@ def advance_job_stage(
             )
             .values(stage=stage.value)
         )
-    if result.rowcount != 1:
-        raise LeaseLostError("Job lease is no longer held; stage update refused.")
+        if result.rowcount != 1:
+            raise LeaseLostError("Job lease is no longer held; stage update refused.")
+        return
+
+    row = conn.execute(
+        select(Job.id)
+        .where(
+            Job.id == job_id,
+            Job.org_id == org_id,
+            Job.status == JobStatus.RUNNING.value,
+            Job.lease_token == lease_token,
+        )
+        .with_for_update()
+    ).one_or_none()
+    if row is None:
+        raise LeaseLostError("Job lease is no longer held; write refused.")
 
 
 def complete_job(
