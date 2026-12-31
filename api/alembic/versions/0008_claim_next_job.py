@@ -66,7 +66,7 @@ BEGIN
         END IF;
 
         IF v_attempts >= v_max_attempts THEN
-            -- No RETURNING: dispatch_select only exposes status IN ('queued', 'running').
+            -- No RETURNING: dispatch_select only exposes queued, running, and D6 terminal failures.
             UPDATE public.jobs AS j
             SET status = 'failed',
                 lease_token = NULL,

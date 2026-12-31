@@ -369,6 +369,69 @@ def test_t13_forced_rls_tenant_isolation_and_dispatch_restrictions() -> None:
                 .where(Job.id == job_a_done)
                 .values(status=JobStatus.SUCCEEDED.value, finished_at=datetime.now(UTC))
             )
+            now_done = datetime.now(UTC)
+            job_a_failed = queue.enqueue_job(
+                conn,
+                org_id=org_a,
+                job_type="process_document",
+                created_by=user_a,
+            ).job_id
+            conn.execute(
+                update(Job)
+                .where(Job.id == job_a_failed)
+                .values(
+                    status=JobStatus.FAILED.value,
+                    attempts=1,
+                    max_attempts=4,
+                    last_error_code="handler_error",
+                    finished_at=now_done,
+                )
+            )
+            job_a_failed_max_other_err = queue.enqueue_job(
+                conn,
+                org_id=org_a,
+                job_type="process_document",
+                created_by=user_a,
+            ).job_id
+            conn.execute(
+                update(Job)
+                .where(Job.id == job_a_failed_max_other_err)
+                .values(
+                    status=JobStatus.FAILED.value,
+                    attempts=4,
+                    max_attempts=4,
+                    last_error_code="handler_error",
+                    finished_at=now_done,
+                )
+            )
+            job_a_failed_d6_code_low_attempts = queue.enqueue_job(
+                conn,
+                org_id=org_a,
+                job_type="process_document",
+                created_by=user_a,
+            ).job_id
+            conn.execute(
+                update(Job)
+                .where(Job.id == job_a_failed_d6_code_low_attempts)
+                .values(
+                    status=JobStatus.FAILED.value,
+                    attempts=1,
+                    max_attempts=4,
+                    last_error_code=LEASE_EXPIRED_MAX_ATTEMPTS_CODE,
+                    finished_at=now_done,
+                )
+            )
+            job_a_cancelled = queue.enqueue_job(
+                conn,
+                org_id=org_a,
+                job_type="process_document",
+                created_by=user_a,
+            ).job_id
+            conn.execute(
+                update(Job)
+                .where(Job.id == job_a_cancelled)
+                .values(status=JobStatus.CANCELLED.value, finished_at=now_done)
+            )
 
         with tenant_begin(app_engine, org_id=org_b, user_id=user_b) as conn:
             job_b = queue.enqueue_job(
@@ -413,12 +476,16 @@ def test_t13_forced_rls_tenant_isolation_and_dispatch_restrictions() -> None:
             conn.execute(delete(Job).where(Job.id == job_a))
         assert isinstance(del_exc.value.orig, InsufficientPrivilege)
 
-        # Under licentra_dispatch: terminal rows hidden; org_id/payload/DELETE/bad status denied.
+        # Under licentra_dispatch: non-D6 terminal rows remain hidden.
         with admin_engine.begin() as conn:
             conn.execute(text("SET LOCAL ROLE licentra_dispatch"))
             visible = set(conn.execute(select(Job.id)).scalars().all())
             assert {job_a, job_b}.issubset(visible)
             assert job_a_done not in visible
+            assert job_a_failed not in visible
+            assert job_a_failed_max_other_err not in visible
+            assert job_a_failed_d6_code_low_attempts not in visible
+            assert job_a_cancelled not in visible
 
         # Under licentra_dispatch: column/DELETE grants deny non-granted mutations.
         for grant_denied_sql in (
@@ -547,6 +614,7 @@ def test_t13_concurrent_skip_locked_claiming() -> None:
 
 def test_t13_expired_lease_recovery_and_d6_max_attempt_failure() -> None:
     app_engine = create_db_engine(_app_url())
+    admin_engine = create_db_engine(_admin_url())
     settings = _make_settings()
     org_ids: list[uuid.UUID] = []
     user_ids: list[uuid.UUID] = []
@@ -645,9 +713,16 @@ def test_t13_expired_lease_recovery_and_d6_max_attempt_failure() -> None:
                 select(Job.started_at).where(Job.id == reclaim_id)
             ).scalar_one()
             assert rec_started == old_started
+
+        # Under licentra_dispatch: D6-generated failed jobs remain visible via narrow policy.
+        with admin_engine.begin() as conn:
+            conn.execute(text("SET LOCAL ROLE licentra_dispatch"))
+            dispatch_visible = set(conn.execute(select(Job.id)).scalars().all())
+            assert {d6_id, qmax_id, reclaim_id}.issubset(dispatch_visible)
     finally:
         _cleanup_admin(org_ids=org_ids, user_ids=user_ids)
         app_engine.dispose()
+        admin_engine.dispose()
 
 
 def test_t13_lease_fencing_heartbeat_retry_and_savepoint_dedupe() -> None:
@@ -686,7 +761,7 @@ def test_t13_lease_fencing_heartbeat_retry_and_savepoint_dedupe() -> None:
                     conn,
                     org_id=org_a,
                     job_type="process_document",
-                    dedupe_key="doc:dedupe-1",
+                    dedupe_key="doc:dedupe-fk-invalid",
                     created_by=uuid.uuid4(),
                 )
             _assert_pg_constraint(fk_exc, ForeignKeyViolation, "fk_jobs_created_by_users")

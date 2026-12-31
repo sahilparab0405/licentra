@@ -52,7 +52,14 @@ def _enable_rls_and_grant() -> None:
     op.execute(
         f"CREATE POLICY dispatch_select ON public.{_TABLE_NAME} "
         "FOR SELECT TO licentra_dispatch "
-        "USING (status IN ('queued', 'running'))"
+        "USING ("
+        "status IN ('queued', 'running') "
+        "OR ("
+        "status = 'failed' "
+        "AND attempts >= max_attempts "
+        "AND last_error_code IN ('lease_expired_max_attempts', 'max_attempts_exceeded')"
+        ")"
+        ")"
     )
     op.execute(
         f"CREATE POLICY dispatch_update ON public.{_TABLE_NAME} "

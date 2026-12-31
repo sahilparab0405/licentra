@@ -192,7 +192,14 @@ def test_migration_0007_rls_dispatch_policies_grants_and_downgrade(
         (
             "CREATE POLICY dispatch_select ON public.jobs "
             "FOR SELECT TO licentra_dispatch "
-            "USING (status IN ('queued', 'running'))"
+            "USING ("
+            "status IN ('queued', 'running') "
+            "OR ("
+            "status = 'failed' "
+            "AND attempts >= max_attempts "
+            "AND last_error_code IN ('lease_expired_max_attempts', 'max_attempts_exceeded')"
+            ")"
+            ")"
         ),
         (
             "CREATE POLICY dispatch_update ON public.jobs "
