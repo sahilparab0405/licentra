@@ -368,6 +368,8 @@ def test_t14_catalog_owners_privileges_constraints_and_forced_rls(tmp_path: Path
         assert isinstance(del_page_exc.value.orig, InsufficientPrivilege)
 
         # text_blocks block_key format check works for ordinals 1, 9, 10, and 100 (no lpad bug).
+        # Python bbox=None persists as SQL NULL (not JSONB 'null'), and valid objects are accepted.
+        sample_bbox = {"x0": 0.1, "y0": 0.1, "x1": 0.5, "y1": 0.2}
         with tenant_begin(app_engine, org_id=org_a, user_id=user_a) as conn:
             for ord_val, key_val in (
                 (1, "p1-b01"),
@@ -384,9 +386,30 @@ def test_t14_catalog_owners_privileges_constraints_and_forced_rls(tmp_path: Path
                         ordinal=ord_val,
                         block_key=key_val,
                         text=f"Block {ord_val}",
-                        bbox=None,
+                        bbox=sample_bbox if ord_val == 1 else None,
                     )
                 )
+            assert (
+                conn.execute(
+                    select(TextBlock.bbox).where(
+                        TextBlock.org_id == org_a,
+                        TextBlock.document_id == doc_a.id,
+                        TextBlock.block_key == "p1-b01",
+                    )
+                ).scalar_one()
+                == sample_bbox
+            )
+            assert (
+                conn.execute(
+                    select(TextBlock.id).where(
+                        TextBlock.org_id == org_a,
+                        TextBlock.document_id == doc_a.id,
+                        TextBlock.block_key == "p1-b09",
+                        TextBlock.bbox.is_(None),
+                    )
+                ).scalar_one_or_none()
+                is not None
+            )
             # Runtime DELETE on text_blocks is permitted.
             deleted = conn.execute(
                 delete(TextBlock).where(

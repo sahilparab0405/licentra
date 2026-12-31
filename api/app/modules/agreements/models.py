@@ -336,7 +336,10 @@ class TextBlock(Base):
         default=list,
         server_default=sa_text("'[]'::jsonb"),
     )
-    bbox: Mapped[dict[str, float] | None] = mapped_column(JSONB(astext_type=Text()), nullable=True)
+    bbox: Mapped[dict[str, float] | None] = mapped_column(
+        JSONB(astext_type=Text(), none_as_null=True),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

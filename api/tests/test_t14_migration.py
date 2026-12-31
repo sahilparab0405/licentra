@@ -181,6 +181,17 @@ def test_migration_0009_text_blocks_matches_orm_without_tsv(
     assert mig_table.columns["bbox"].nullable is True
     assert mig_table.columns["block_key"].nullable is False
 
+    orm_bbox_type = orm_table.columns["bbox"].type
+    assert isinstance(orm_bbox_type, postgresql.JSONB)
+    assert orm_bbox_type.none_as_null is True
+    psycopg_dialect = postgresql.psycopg.dialect()  # type: ignore[no-untyped-call]
+    pg_bind = orm_bbox_type.dialect_impl(psycopg_dialect).bind_processor(psycopg_dialect)
+    assert pg_bind is not None
+    assert pg_bind(None) is None
+    sample_bbox = {"x0": 0.1, "y0": 0.2, "x1": 0.3, "y1": 0.4}
+    bound_obj = pg_bind(sample_bbox)
+    assert bound_obj.obj == sample_bbox
+
     mig_cons = _constraints_by_name(mig_table)
     orm_cons = _constraints_by_name(orm_table)
     assert set(mig_cons.keys()) == set(orm_cons.keys())
