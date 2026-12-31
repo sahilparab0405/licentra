@@ -1,5 +1,5 @@
 import hmac
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
@@ -9,6 +9,8 @@ from sqlalchemy import Engine
 from app.core.config import Settings, load_settings
 from app.core.db import check_db_ready, create_db_engine, verify_runtime_role
 from app.core.errors import register_error_handlers
+from app.jobs.router import router as jobs_router
+from app.jobs.worker import EmbeddedJobWorker, JobHandler
 from app.modules.agreements.router import documents_router
 from app.modules.agreements.router import router as agreements_router
 from app.modules.audit.router import router as audit_router
@@ -39,6 +41,8 @@ def create_app(
     *,
     engine: Engine | None = None,
     storage_adapter: StorageAdapter | None = None,
+    job_handlers: Mapping[str, JobHandler] | None = None,
+    job_worker: EmbeddedJobWorker | None = None,
     startup_check: StartupCheck = verify_runtime_role,
 ) -> FastAPI:
     """Create the Licentra FastAPI app with mandatory runtime DB role verification."""
@@ -47,6 +51,7 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         owns_engine = engine is None
         runtime_engine = engine
+        worker_started = False
         if settings is not None:
             application.state.settings = settings
             application.state.proxy_shared_secret = _extract_proxy_secret(settings)
@@ -58,16 +63,32 @@ def create_app(
                 runtime_settings.database_url.get_secret_value().strip(),
                 disable_prepared_statements=runtime_settings.db_disable_prepared_statements,
             )
+        active_settings = getattr(application.state, "settings", None)
         if getattr(application.state, "storage_adapter", None) is None:
-            active_settings = getattr(application.state, "settings", None)
             if active_settings is not None:
                 application.state.storage_adapter = build_storage_adapter(active_settings)
+        if getattr(application.state, "job_worker", None) is None:
+            if owns_engine and active_settings is not None:
+                application.state.job_worker = EmbeddedJobWorker(
+                    runtime_engine,
+                    job_handlers or {},
+                    worker_mode=active_settings.effective_worker_mode,
+                )
         try:
             startup_check(runtime_engine)
             application.state.engine = runtime_engine
+            active_worker: EmbeddedJobWorker | None = getattr(application.state, "job_worker", None)
+            if active_worker is not None:
+                active_worker.start()
+                worker_started = True
             yield
         finally:
+            active_worker = getattr(application.state, "job_worker", None)
+            if worker_started and active_worker is not None:
+                active_worker.stop()
             application.state.engine = None
+            if job_worker is None:
+                application.state.job_worker = None
             if storage_adapter is None:
                 application.state.storage_adapter = None
             if settings is None:
@@ -80,6 +101,7 @@ def create_app(
     application.state.settings = settings
     application.state.proxy_shared_secret = _extract_proxy_secret(settings)
     application.state.storage_adapter = storage_adapter
+    application.state.job_worker = job_worker
     register_error_handlers(application)
     application.include_router(auth_router)
     application.include_router(members_router)
@@ -91,6 +113,7 @@ def create_app(
     application.include_router(assets_router)
     application.include_router(agreements_router)
     application.include_router(documents_router)
+    application.include_router(jobs_router)
 
     @application.middleware("http")
     async def proxy_auth_middleware(

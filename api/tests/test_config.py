@@ -404,3 +404,74 @@ def test_demo_and_limit_storage_rejections(overrides: dict[str, object]) -> None
     kwargs.update(overrides)
     with pytest.raises(ValidationError):
         Settings(**kwargs)  # type: ignore[arg-type]
+
+
+def test_worker_mode_profile_defaults_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MIGRATION_DATABASE_URL", raising=False)
+    monkeypatch.delenv("WORKER_MODE", raising=False)
+
+    # local: defaults to off, accepts off, rejects embedded/external.
+    local = Settings(database_url=_VALID_DB_URL)  # type: ignore[arg-type]
+    assert local.worker_mode is None
+    assert local.effective_worker_mode == "off"
+    assert (
+        Settings(database_url=_VALID_DB_URL, worker_mode="off").effective_worker_mode  # type: ignore[arg-type]
+        == "off"
+    )
+    for forbidden in ("embedded", "external"):
+        with pytest.raises(ValidationError):
+            Settings(
+                database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+                worker_mode=forbidden,
+            )
+
+    # demo: defaults to off, accepts off, rejects embedded/external.
+    demo_base: dict[str, object] = {
+        "database_url": _VALID_DB_URL,
+        "deployment_profile": "demo",
+        "demo_enabled": True,
+        "uploads_enabled": False,
+        "registration_enabled": False,
+        "ai_provider": "fixture",
+        "proxy_shared_secret": _VALID_PROXY_SECRET,
+        "secret_key": _VALID_SECRET_KEY,
+    }
+    demo = Settings(**demo_base)  # type: ignore[arg-type]
+    assert demo.effective_worker_mode == "off"
+    assert Settings(**{**demo_base, "worker_mode": "off"}).effective_worker_mode == "off"  # type: ignore[arg-type]
+    for forbidden in ("embedded", "external"):
+        with pytest.raises(ValidationError):
+            Settings(**{**demo_base, "worker_mode": forbidden})  # type: ignore[arg-type]
+
+    # full: defaults to embedded and accepts all three explicit modes.
+    full_base: dict[str, object] = {
+        "database_url": _VALID_DB_URL,
+        "deployment_profile": "full",
+        "demo_enabled": False,
+        "uploads_enabled": True,
+        "registration_enabled": True,
+        "ai_provider": "disabled",
+        "proxy_shared_secret": _VALID_PROXY_SECRET,
+        "secret_key": _VALID_SECRET_KEY,
+    }
+    full = Settings(**full_base)  # type: ignore[arg-type]
+    assert full.effective_worker_mode == "embedded"
+    for mode in ("embedded", "external", "off"):
+        explicit = Settings(**{**full_base, "worker_mode": mode})  # type: ignore[arg-type]
+        assert explicit.effective_worker_mode == mode
+
+    monkeypatch.setenv("DATABASE_URL", _VALID_DB_URL)
+    monkeypatch.setenv("DEPLOYMENT_PROFILE", "full")
+    monkeypatch.setenv("DEMO_ENABLED", "false")
+    monkeypatch.setenv("UPLOADS_ENABLED", "true")
+    monkeypatch.setenv("AI_PROVIDER", "disabled")
+    monkeypatch.setenv("PROXY_SHARED_SECRET", _VALID_PROXY_SECRET)
+    monkeypatch.setenv("SECRET_KEY", _VALID_SECRET_KEY)
+    monkeypatch.setenv("WORKER_MODE", "off")
+    assert load_settings(env_file=None).effective_worker_mode == "off"
+
+    with pytest.raises(ValidationError):
+        Settings(
+            database_url=_VALID_DB_URL,  # type: ignore[arg-type]
+            worker_mode="invalid",  # type: ignore[arg-type]
+        )

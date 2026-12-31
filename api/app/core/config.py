@@ -10,6 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DeploymentProfile = Literal["local", "demo", "full"]
 AiProvider = Literal["fixture", "gemini", "disabled"]
 StorageBackend = Literal["local", "s3"]
+WorkerMode = Literal["embedded", "external", "off"]
 
 MIGRATION_URL_ENV = "MIGRATION_DATABASE_URL"
 MIN_SECRET_KEY_LENGTH = 32
@@ -86,7 +87,17 @@ class Settings(BaseSettings):
     max_upload_mb: int = DEFAULT_MAX_UPLOAD_MB
     max_pages: int = DEFAULT_MAX_PAGES
 
+    worker_mode: WorkerMode | None = None
+
     session_ttl_seconds: int | None = None
+
+    @property
+    def effective_worker_mode(self) -> WorkerMode:
+        if self.worker_mode is not None:
+            return self.worker_mode
+        if self.deployment_profile == "full":
+            return "embedded"
+        return "off"
 
     @property
     def effective_session_ttl_seconds(self) -> int:
@@ -148,6 +159,8 @@ class Settings(BaseSettings):
                     f"SECRET_KEY must be set and at least {MIN_SECRET_KEY_LENGTH} characters "
                     "when DEPLOYMENT_PROFILE=demo."
                 )
+            if self.worker_mode not in (None, "off"):
+                raise ValueError("WORKER_MODE must be off when DEPLOYMENT_PROFILE=demo.")
         elif self.deployment_profile == "full":
             if self.demo_enabled:
                 raise ValueError("DEMO_ENABLED must be false when DEPLOYMENT_PROFILE=full.")
@@ -169,6 +182,8 @@ class Settings(BaseSettings):
         else:
             if self.demo_enabled:
                 raise ValueError("DEMO_ENABLED must be false when DEPLOYMENT_PROFILE=local.")
+            if self.worker_mode not in (None, "off"):
+                raise ValueError("WORKER_MODE must be off when DEPLOYMENT_PROFILE=local.")
 
         if self.session_ttl_seconds is not None:
             if self.session_ttl_seconds < 60:

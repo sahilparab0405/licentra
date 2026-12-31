@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, pool
 from alembic import context
 from app.core import limits as _limits  # noqa: F401
 from app.core.db import Base
+from app.jobs import models as _jobs_models  # noqa: F401
 from app.modules.agreements import models as _agreements_models  # noqa: F401
 from app.modules.audit import models as _audit_models  # noqa: F401
 from app.modules.catalog import models as _catalog_models  # noqa: F401
