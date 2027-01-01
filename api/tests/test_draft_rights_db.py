@@ -984,7 +984,7 @@ def test_t16_service_evidence_verification_and_lifecycle_with_ai_disabled() -> N
                         document_id=doc_id,
                         page_no=1,
                         block_ids=["p1-b01"],
-                        quote="Brand may use creator\u2019s content   for organic posts.",
+                        quote="Brand may use creator\u2019s content   for organic posts",
                         regions=[
                             EvidenceRegionInput(
                                 page=1,
