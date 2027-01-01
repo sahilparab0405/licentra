@@ -26,6 +26,13 @@ from app.modules.catalog.router import (
 )
 from app.modules.identity.router import invites_router, members_router
 from app.modules.identity.router import router as auth_router
+from app.modules.rights.router import (
+    draft_terms_router,
+    relations_router,
+)
+from app.modules.rights.router import (
+    router as rights_agreements_router,
+)
 from app.storage.base import StorageAdapter
 from app.storage.factory import build_storage_adapter
 
@@ -133,6 +140,9 @@ def create_app(
     application.include_router(agreements_router)
     application.include_router(documents_router)
     application.include_router(jobs_router)
+    application.include_router(rights_agreements_router)
+    application.include_router(draft_terms_router)
+    application.include_router(relations_router)
 
     @application.middleware("http")
     async def proxy_auth_middleware(

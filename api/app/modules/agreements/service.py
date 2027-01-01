@@ -3,6 +3,7 @@ import binascii
 import json
 import logging
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from psycopg.errors import UniqueViolation
@@ -97,6 +98,16 @@ def _agreement_not_found() -> ProblemError:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class PageEvidenceContext:
+    """Stored page metadata and ordered block texts for server-side quote verification."""
+
+    page_no: int
+    text_source: str
+    geometry_version: str
+    block_texts: tuple[str, ...]
+
+
 def ensure_agreement_exists(
     conn: Connection,
     *,
@@ -106,6 +117,46 @@ def ensure_agreement_exists(
     """Verify ``agreement_id`` exists in ``org_id`` on the caller's open connection."""
     if repository.get_agreement_by_id(conn, org_id=org_id, agreement_id=agreement_id) is None:
         raise _agreement_not_found()
+
+
+def ensure_document_in_agreement(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    agreement_id: uuid.UUID,
+    document_id: uuid.UUID,
+) -> None:
+    """Verify ``document_id`` exists in ``org_id`` and belongs to ``agreement_id``."""
+    doc = repository.get_document_by_id(conn, org_id=org_id, document_id=document_id)
+    if doc is None or doc.agreement_id != agreement_id:
+        raise _document_not_found()
+
+
+def get_page_evidence_context(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+    page_no: int,
+) -> PageEvidenceContext | None:
+    """Load stored page geometry metadata and ordered block texts for ``page_no``."""
+    pages = repository.list_document_pages(conn, org_id=org_id, document_id=document_id)
+    page = next((p for p in pages if p.page_no == page_no), None)
+    if page is None:
+        return None
+    blocks = repository.list_document_blocks(
+        conn,
+        org_id=org_id,
+        document_id=document_id,
+        page_no=page_no,
+        limit=10_000,
+    )
+    return PageEvidenceContext(
+        page_no=page.page_no,
+        text_source=page.text_source,
+        geometry_version=page.geometry_version,
+        block_texts=tuple(block.text for block in blocks),
+    )
 
 
 def list_agreements(

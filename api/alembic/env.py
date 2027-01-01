@@ -11,6 +11,7 @@ from app.modules.agreements import models as _agreements_models  # noqa: F401
 from app.modules.audit import models as _audit_models  # noqa: F401
 from app.modules.catalog import models as _catalog_models  # noqa: F401
 from app.modules.identity import models as _identity_models  # noqa: F401
+from app.modules.rights import models as _rights_models  # noqa: F401
 
 config = context.config
 

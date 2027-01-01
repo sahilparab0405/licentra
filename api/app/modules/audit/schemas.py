@@ -23,6 +23,11 @@ class AuditAction(StrEnum):
     ASSET_UPDATED = "asset.updated"
     ASSET_AGREEMENT_LINKED = "asset_agreement.linked"
     ASSET_AGREEMENT_UNLINKED = "asset_agreement.unlinked"
+    DRAFT_TERM_CREATED = "draft_term.created"
+    DRAFT_TERM_UPDATED = "draft_term.updated"
+    DRAFT_RELATION_CREATED = "draft_relation.created"
+    DRAFT_RELATION_DELETED = "draft_relation.deleted"
+    CATEGORY_REVIEW_UPDATED = "category_review.updated"
 
 
 class AuditEntityType(StrEnum):
@@ -34,6 +39,9 @@ class AuditEntityType(StrEnum):
     DOCUMENT = "document"
     ASSET = "asset"
     ASSET_AGREEMENT = "asset_agreement"
+    DRAFT_TERM = "draft_term"
+    DRAFT_RELATION = "draft_relation"
+    CATEGORY_REVIEW = "category_review"
 
 
 class AuditEventResponse(BaseModel):

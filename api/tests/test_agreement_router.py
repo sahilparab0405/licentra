@@ -162,7 +162,11 @@ def test_agreement_routes_registered_once_without_patch_or_delete() -> None:
     assert agreement_paths == {
         "/api/v1/agreements": ["get", "post"],
         "/api/v1/agreements/{agreement_id}": ["get"],
+        "/api/v1/agreements/{agreement_id}/categories": ["get"],
+        "/api/v1/agreements/{agreement_id}/categories/{category}": ["put"],
         "/api/v1/agreements/{agreement_id}/documents": ["post"],
+        "/api/v1/agreements/{agreement_id}/draft-terms": ["get", "post"],
+        "/api/v1/agreements/{agreement_id}/relations": ["get", "post"],
     }
 
     document_paths = {
