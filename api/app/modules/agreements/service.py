@@ -10,6 +10,7 @@ from psycopg.errors import UniqueViolation
 from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
+from app.core import idempotency
 from app.core.errors import ProblemError
 from app.core.pagination import (
     DEFAULT_PAGE_LIMIT,
@@ -419,7 +420,38 @@ def _block_response(record: TextBlockRecord) -> TextBlockResponse:
     )
 
 
-def upload_document(
+_UPLOAD_DOCUMENT_IDEMPOTENCY_ROUTE = "POST /api/v1/agreements/{agreement_id}/documents"
+
+
+@dataclass(frozen=True, slots=True)
+class UploadDocumentResult:
+    """Result of ``upload_document_with_idempotency`` carrying replay status."""
+
+    body: DocumentUploadResponse
+    replayed: bool
+
+
+def _upload_body_hash(
+    *,
+    agreement_id: uuid.UUID,
+    kind: DocumentKind,
+    validated_pdf: ValidatedPdf,
+) -> str:
+    return idempotency.compute_request_body_hash(
+        {
+            "agreement_id": str(agreement_id),
+            "kind": kind.value,
+            "sha256": validated_pdf.sha256,
+            "size_bytes": len(validated_pdf.data),
+        }
+    )
+
+
+def _replay_upload_response(record: idempotency.IdempotencyRecord) -> DocumentUploadResponse:
+    return DocumentUploadResponse.model_validate(record.response_body)
+
+
+def upload_document_with_idempotency(
     engine: Engine,
     context: ActiveOrgContext,
     storage: StorageAdapter,
@@ -430,12 +462,14 @@ def upload_document(
     uploads_enabled: bool,
     job_worker: EmbeddedJobWorker | None = None,
     raw_request_id: str | None = None,
-) -> DocumentUploadResponse:
-    """Persist a pre-validated PDF, document row, audit event, and job safely.
+    idempotency_key: str | None = None,
+) -> UploadDocumentResult:
+    """Persist a pre-validated PDF with optional tenant-scoped ``Idempotency-Key`` support.
 
-    No database transaction is held open during PDF validation or storage I/O.
-    Cleanup deletes this attempt's unique UUID4 object only when database
-    rollback is definitive (never on ambiguous commit outcomes).
+    Preserves the established ``organizations`` -> ``agreements`` lock ordering and
+    avoids holding database locks during PDF validation, storage uploads, or storage
+    cleanup. Cleanup deletes only this attempt's own fresh UUID4 object after the
+    enclosing transaction has exited/rolled back definitively.
     """
     if not uploads_enabled:
         raise ProblemError(
@@ -444,10 +478,34 @@ def upload_document(
             title="Document uploads are disabled",
         )
 
+    parsed_key = idempotency.parse_idempotency_key(idempotency_key)
+    body_hash = (
+        _upload_body_hash(
+            agreement_id=agreement_id,
+            kind=kind,
+            validated_pdf=validated_pdf,
+        )
+        if parsed_key is not None
+        else ""
+    )
     request_id = audit_service.resolve_request_id(raw_request_id)
 
     # Short read-only preflight before touching storage.
     with tenant_connect(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
+        if parsed_key is not None:
+            preflight_idem = idempotency.get_idempotency_record(
+                conn,
+                org_id=context.org.id,
+                key=parsed_key,
+                route=_UPLOAD_DOCUMENT_IDEMPOTENCY_ROUTE,
+            )
+            if preflight_idem is not None:
+                idempotency.verify_replay_hash(preflight_idem, body_hash=body_hash)
+                return UploadDocumentResult(
+                    body=_replay_upload_response(preflight_idem),
+                    replayed=True,
+                )
+
         preflight_agreement = repository.get_agreement_by_id(
             conn,
             org_id=context.org.id,
@@ -482,6 +540,8 @@ def upload_document(
     stored = True
     definitive_rollback = False
     committed = False
+    race_winner: tuple[idempotency.IdempotencyRecord, bool] | None = None
+    upload_response: DocumentUploadResponse | None = None
 
     try:
         with tenant_begin(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
@@ -491,68 +551,99 @@ def upload_document(
                     context,
                     Action.UPLOAD_AGREEMENTS,
                 )
-                agreement = repository.get_agreement_for_update(
-                    conn,
-                    org_id=org.id,
-                    agreement_id=agreement_id,
-                )
-                if agreement is None:
-                    raise _agreement_not_found()
+                if parsed_key is not None:
+                    existing_idem = idempotency.get_idempotency_record(
+                        conn,
+                        org_id=org.id,
+                        key=parsed_key,
+                        route=_UPLOAD_DOCUMENT_IDEMPOTENCY_ROUTE,
+                    )
+                    if existing_idem is not None:
+                        # Capture winner outcome and exit tx before deleting our unused object.
+                        race_winner = (existing_idem, existing_idem.body_hash == body_hash)
+                        definitive_rollback = True
+                if race_winner is None:
+                    agreement = repository.get_agreement_for_update(
+                        conn,
+                        org_id=org.id,
+                        agreement_id=agreement_id,
+                    )
+                    if agreement is None:
+                        raise _agreement_not_found()
 
-                existing = repository.get_document_by_agreement_sha256(
-                    conn,
-                    org_id=org.id,
-                    agreement_id=agreement.id,
-                    sha256=validated_pdf.sha256,
-                )
-                if existing is not None:
-                    raise _duplicate_document()
+                    existing = repository.get_document_by_agreement_sha256(
+                        conn,
+                        org_id=org.id,
+                        agreement_id=agreement.id,
+                        sha256=validated_pdf.sha256,
+                    )
+                    if existing is not None:
+                        raise _duplicate_document()
 
-                version_no = repository.next_document_version(
-                    conn,
-                    org_id=org.id,
-                    agreement_id=agreement.id,
-                )
-                created = repository.insert_document(
-                    conn,
-                    document_id=document_id,
-                    org_id=org.id,
-                    agreement_id=agreement.id,
-                    kind=kind.value,
-                    version_no=version_no,
-                    sha256=validated_pdf.sha256,
-                    storage_key=storage_key,
-                    page_count=validated_pdf.page_count,
-                    processing_status=DocumentProcessingStatus.UPLOADED.value,
-                    created_by=context.session.user_id,
-                )
-                audit_service.record_event(
-                    conn,
-                    org_id=org.id,
-                    actor_id=context.session.user_id,
-                    action=AuditAction.DOCUMENT_UPLOADED,
-                    entity_type=AuditEntityType.DOCUMENT,
-                    entity_id=created.id,
-                    before=None,
-                    after=_document_snapshot(created),
-                    request_id=request_id,
-                )
-                enqueue = job_queue.enqueue_job(
-                    conn,
-                    org_id=org.id,
-                    job_type=PROCESS_DOCUMENT_JOB_TYPE,
-                    payload={"document_id": str(created.id)},
-                    dedupe_key=document_job_dedupe_key(created.id),
-                    created_by=context.session.user_id,
-                )
+                    version_no = repository.next_document_version(
+                        conn,
+                        org_id=org.id,
+                        agreement_id=agreement.id,
+                    )
+                    created = repository.insert_document(
+                        conn,
+                        document_id=document_id,
+                        org_id=org.id,
+                        agreement_id=agreement.id,
+                        kind=kind.value,
+                        version_no=version_no,
+                        sha256=validated_pdf.sha256,
+                        storage_key=storage_key,
+                        page_count=validated_pdf.page_count,
+                        processing_status=DocumentProcessingStatus.UPLOADED.value,
+                        created_by=context.session.user_id,
+                    )
+                    audit_service.record_event(
+                        conn,
+                        org_id=org.id,
+                        actor_id=context.session.user_id,
+                        action=AuditAction.DOCUMENT_UPLOADED,
+                        entity_type=AuditEntityType.DOCUMENT,
+                        entity_id=created.id,
+                        before=None,
+                        after=_document_snapshot(created),
+                        request_id=request_id,
+                    )
+                    enqueue = job_queue.enqueue_job(
+                        conn,
+                        org_id=org.id,
+                        job_type=PROCESS_DOCUMENT_JOB_TYPE,
+                        payload={"document_id": str(created.id)},
+                        dedupe_key=document_job_dedupe_key(created.id),
+                        created_by=context.session.user_id,
+                    )
+                    doc_resp = _document_response(created)
+                    upload_response = DocumentUploadResponse(
+                        **doc_resp.model_dump(),
+                        job_id=enqueue.job_id,
+                    )
+                    if parsed_key is not None:
+                        idempotency.insert_idempotency_record(
+                            conn,
+                            org_id=org.id,
+                            key=parsed_key,
+                            route=_UPLOAD_DOCUMENT_IDEMPOTENCY_ROUTE,
+                            body_hash=body_hash,
+                            response_status=202,
+                            response_body=upload_response.model_dump(mode="json"),
+                            created_by=context.session.user_id,
+                        )
             except BaseException:
                 # Exception occurred inside the transaction body before COMMIT was attempted.
                 definitive_rollback = True
                 raise
-        committed = True
+        if race_winner is None:
+            committed = True
     except IntegrityError as exc:
         if stored and definitive_rollback and not committed:
             _best_effort_delete(storage, storage_key)
+        if _is_unique_violation(exc, idempotency.IDEMPOTENCY_UNIQUE_CONSTRAINT):
+            raise idempotency.idempotency_key_conflict() from None
         if _is_unique_violation(exc, "uq_documents_org_agreement_sha256"):
             raise _duplicate_document() from None
         if _is_unique_violation(exc, "uq_documents_org_agreement_version"):
@@ -571,9 +662,49 @@ def upload_document(
             _best_effort_delete(storage, storage_key)
         raise
 
+    # All database locks have been released before handling race-loser cleanup.
+    if race_winner is not None:
+        winner_record, hash_matches = race_winner
+        if stored and definitive_rollback and not committed:
+            _best_effort_delete(storage, storage_key)
+        if not hash_matches:
+            raise idempotency.idempotency_key_conflict()
+        return UploadDocumentResult(
+            body=_replay_upload_response(winner_record),
+            replayed=True,
+        )
+
+    assert upload_response is not None
     _safe_wake_worker(job_worker)
-    doc_resp = _document_response(created)
-    return DocumentUploadResponse(**doc_resp.model_dump(), job_id=enqueue.job_id)
+    return UploadDocumentResult(body=upload_response, replayed=False)
+
+
+def upload_document(
+    engine: Engine,
+    context: ActiveOrgContext,
+    storage: StorageAdapter,
+    *,
+    agreement_id: uuid.UUID,
+    kind: DocumentKind,
+    validated_pdf: ValidatedPdf,
+    uploads_enabled: bool,
+    job_worker: EmbeddedJobWorker | None = None,
+    raw_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> DocumentUploadResponse:
+    """Backward-compatible wrapper returning only the ``DocumentUploadResponse`` body."""
+    return upload_document_with_idempotency(
+        engine,
+        context,
+        storage,
+        agreement_id=agreement_id,
+        kind=kind,
+        validated_pdf=validated_pdf,
+        uploads_enabled=uploads_enabled,
+        job_worker=job_worker,
+        raw_request_id=raw_request_id,
+        idempotency_key=idempotency_key,
+    ).body
 
 
 def request_document_extraction(

@@ -7,6 +7,11 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import Settings
 from app.core.errors import ProblemError
+from app.core.idempotency import (
+    IDEMPOTENCY_HEADER_NAME,
+    IDEMPOTENCY_REPLAY_HEADER_NAME,
+    parse_idempotency_key,
+)
 from app.core.pagination import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, MIN_PAGE_LIMIT
 from app.jobs.worker import EmbeddedJobWorker
 from app.modules.agreements import service
@@ -98,6 +103,7 @@ def get_agreement(
 )
 async def upload_document(
     agreement_id: uuid.UUID,
+    response: Response,
     kind: Annotated[DocumentKind, Form()],
     file: Annotated[UploadFile, File()],
     settings: Annotated[Settings, Depends(get_runtime_settings)],
@@ -109,6 +115,7 @@ async def upload_document(
         Depends(require_csrf_org_permission(Action.UPLOAD_AGREEMENTS)),
     ],
     x_request_id: Annotated[str | None, Header(alias="X-Request-ID")] = None,
+    idempotency_key: Annotated[str | None, Header(alias=IDEMPOTENCY_HEADER_NAME)] = None,
 ) -> DocumentUploadResponse:
     if not settings.uploads_enabled:
         raise ProblemError(
@@ -116,13 +123,14 @@ async def upload_document(
             code="uploads_disabled",
             title="Document uploads are disabled",
         )
+    parsed_idempotency_key = parse_idempotency_key(idempotency_key)
     validated_pdf = await validate_pdf_upload(
         file,
         max_upload_mb=settings.max_upload_mb,
         max_pages=settings.max_pages,
     )
-    return await run_in_threadpool(
-        service.upload_document,
+    result = await run_in_threadpool(
+        service.upload_document_with_idempotency,
         engine,
         context,
         storage,
@@ -132,7 +140,11 @@ async def upload_document(
         uploads_enabled=settings.uploads_enabled,
         job_worker=worker,
         raw_request_id=x_request_id,
+        idempotency_key=parsed_idempotency_key,
     )
+    if result.replayed:
+        response.headers[IDEMPOTENCY_REPLAY_HEADER_NAME] = "true"
+    return result.body
 
 
 @documents_router.get("/{document_id}", status_code=200, response_model=DocumentResponse)

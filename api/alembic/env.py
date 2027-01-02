@@ -4,6 +4,7 @@ from logging.config import fileConfig
 from sqlalchemy import create_engine, pool
 
 from alembic import context
+from app.core import idempotency as _idempotency  # noqa: F401
 from app.core import limits as _limits  # noqa: F401
 from app.core.db import Base
 from app.jobs import models as _jobs_models  # noqa: F401
