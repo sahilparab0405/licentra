@@ -119,6 +119,23 @@ def ensure_agreement_exists(
         raise _agreement_not_found()
 
 
+def lock_agreement_for_publish(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    agreement_id: uuid.UUID,
+) -> AgreementRecord:
+    """Lock and return ``agreement_id`` in ``org_id`` to serialize version publication."""
+    record = repository.get_agreement_for_update(
+        conn,
+        org_id=org_id,
+        agreement_id=agreement_id,
+    )
+    if record is None:
+        raise _agreement_not_found()
+    return record
+
+
 def ensure_document_in_agreement(
     conn: Connection,
     *,

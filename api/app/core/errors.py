@@ -1,3 +1,5 @@
+from typing import Any
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -28,6 +30,7 @@ class ProblemError(Exception):
         code: str,
         title: str,
         detail: str | None = None,
+        errors: list[dict[str, Any]] | None = None,
         headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(title)
@@ -35,6 +38,7 @@ class ProblemError(Exception):
         self.code = code
         self.title = title
         self.detail = detail
+        self.errors = errors
         self.headers = headers
 
 
@@ -44,9 +48,10 @@ def problem_response(
     code: str,
     title: str,
     detail: str | None = None,
+    errors: list[dict[str, Any]] | None = None,
     headers: dict[str, str] | None = None,
 ) -> JSONResponse:
-    body: dict[str, str | int] = {
+    body: dict[str, Any] = {
         "type": "about:blank",
         "title": title,
         "status": status_code,
@@ -54,6 +59,8 @@ def problem_response(
     }
     if detail is not None:
         body["detail"] = detail
+    if errors is not None:
+        body["errors"] = errors
     return JSONResponse(
         status_code=status_code,
         content=body,
@@ -84,6 +91,7 @@ def register_error_handlers(app: FastAPI) -> None:
             code=exc.code,
             title=exc.title,
             detail=exc.detail,
+            errors=exc.errors,
             headers=exc.headers,
         )
 

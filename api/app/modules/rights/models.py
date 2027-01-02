@@ -64,6 +64,32 @@ _DRAFT_EV_GEOMETRY_VERSION_CHECK_SQL = "geometry_version IS NULL OR btrim(geomet
 _CAT_REV_CATEGORY_CHECK_SQL = f"category IN {_CATEGORIES_SQL}"
 _CAT_REV_STATE_CHECK_SQL = f"state IN {_CATEGORY_STATES_SQL}"
 
+_RV_VERSION_NO_CHECK_SQL = "version_no >= 1"
+_RV_CATEGORY_STATES_CHECK_SQL = "jsonb_typeof(category_states) = 'object'"
+_RV_REVIEWED_DOC_IDS_CHECK_SQL = "jsonb_typeof(reviewed_document_ids) = 'array'"
+
+_TERM_KEY_CHECK_SQL = "btrim(term_key) <> ''"
+_TERM_CATEGORY_CHECK_SQL = f"category IN {_CATEGORIES_SQL}"
+_TERM_PAYLOAD_CHECK_SQL = "jsonb_typeof(payload) = 'object'"
+_TERM_PAYLOAD_HASH_CHECK_SQL = "payload_hash ~ '^[0-9a-f]{64}$'"
+_TERM_SCHEMA_VERSION_CHECK_SQL = "btrim(schema_version) <> ''"
+
+_TERM_REL_NO_SELF_LOOP_CHECK_SQL = "from_term_id <> to_term_id"
+_TERM_REL_KIND_CHECK_SQL = f"relation IN {_RELATION_KINDS_SQL}"
+_TERM_REL_EFFECTIVE_FROM_CHECK_SQL = "effective_from IS NULL OR relation = 'replaces'"
+
+_TERM_EV_PAGE_NO_CHECK_SQL = "page_no >= 1"
+_TERM_EV_BLOCK_IDS_CHECK_SQL = "jsonb_typeof(block_ids) = 'array'"
+_TERM_EV_QUOTE_NON_BLANK_CHECK_SQL = "btrim(quote) <> ''"
+_TERM_EV_QUOTE_LENGTH_CHECK_SQL = "char_length(quote) <= 600"
+_TERM_EV_REGIONS_CHECK_SQL = "jsonb_typeof(regions) = 'array'"
+_TERM_EV_LOCATION_QUALITY_CHECK_SQL = f"location_quality IN {_LOCATION_QUALITIES_SQL}"
+_TERM_EV_GEOMETRY_VERSION_CHECK_SQL = "geometry_version IS NULL OR btrim(geometry_version) <> ''"
+_TERM_EV_EXACT_LOCATION_CHECK_SQL = (
+    "location_quality = 'page_only' OR "
+    "(quote_verified = true AND jsonb_array_length(regions) > 0 AND geometry_version IS NOT NULL)"
+)
+
 
 class DraftTerm(Base):
     """Tenant-scoped draft term envelope awaiting human review and T17 publication."""
@@ -387,5 +413,313 @@ class CategoryReview(Base):
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", name="fk_category_reviews_created_by_users", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+class RightsVersion(Base):
+    """Immutable tenant-scoped published rights version snapshot for an agreement."""
+
+    __tablename__ = "rights_versions"
+    __table_args__ = (
+        UniqueConstraint("org_id", "id", name="uq_rights_versions_org_id"),
+        UniqueConstraint(
+            "org_id",
+            "agreement_id",
+            "version_no",
+            name="uq_rights_versions_org_agreement_version",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "agreement_id"],
+            ["agreements.org_id", "agreements.id"],
+            name="fk_rights_versions_org_agreement",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_RV_VERSION_NO_CHECK_SQL, name="ck_rights_versions_version_no_positive"),
+        CheckConstraint(
+            _RV_CATEGORY_STATES_CHECK_SQL,
+            name="ck_rights_versions_category_states_object",
+        ),
+        CheckConstraint(
+            _RV_REVIEWED_DOC_IDS_CHECK_SQL,
+            name="ck_rights_versions_reviewed_document_ids_array",
+        ),
+        Index(
+            "ix_rights_versions_org_agreement_version",
+            "org_id",
+            "agreement_id",
+            "version_no",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "organizations.id",
+            name="fk_rights_versions_org_id_organizations",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    agreement_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    category_states: Mapped[dict[str, str]] = mapped_column(
+        JSONB(astext_type=Text()),
+        nullable=False,
+    )
+    reviewed_document_ids: Mapped[list[str]] = mapped_column(
+        JSONB(astext_type=Text()),
+        nullable=False,
+        default=list,
+        server_default=sa_text("'[]'::jsonb"),
+    )
+    terminated_effective_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    published_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", name="fk_rights_versions_published_by_users", ondelete="SET NULL"),
+        nullable=True,
+    )
+    published_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", name="fk_rights_versions_created_by_users", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+class PublishedTerm(Base):
+    """Immutable tenant-scoped effective term row belonging to one rights version."""
+
+    __tablename__ = "terms"
+    __table_args__ = (
+        UniqueConstraint("org_id", "id", name="uq_terms_org_id"),
+        UniqueConstraint("org_id", "rights_version_id", "id", name="uq_terms_org_version_id"),
+        UniqueConstraint(
+            "org_id",
+            "rights_version_id",
+            "term_key",
+            name="uq_terms_org_version_term_key",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "rights_version_id"],
+            ["rights_versions.org_id", "rights_versions.id"],
+            name="fk_terms_org_rights_version",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "source_document_id"],
+            ["documents.org_id", "documents.id"],
+            name="fk_terms_org_source_document",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_TERM_KEY_CHECK_SQL, name="ck_terms_term_key_non_blank"),
+        CheckConstraint(_TERM_CATEGORY_CHECK_SQL, name="ck_terms_category"),
+        CheckConstraint(_TERM_PAYLOAD_CHECK_SQL, name="ck_terms_payload_object"),
+        CheckConstraint(_TERM_PAYLOAD_HASH_CHECK_SQL, name="ck_terms_payload_hash_hex"),
+        CheckConstraint(_TERM_SCHEMA_VERSION_CHECK_SQL, name="ck_terms_schema_version_non_blank"),
+        Index("ix_terms_org_version", "org_id", "rights_version_id"),
+        Index("ix_terms_org_category", "org_id", "category"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "organizations.id",
+            name="fk_terms_org_id_organizations",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    rights_version_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    term_key: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(Text, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB(astext_type=Text()), nullable=False)
+    payload_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    schema_version: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="1.0",
+        server_default=sa_text("'1.0'"),
+    )
+    source_document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", name="fk_terms_created_by_users", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+class TermRelation(Base):
+    """Immutable relation between two published terms in the same rights version."""
+
+    __tablename__ = "term_relations"
+    __table_args__ = (
+        UniqueConstraint("org_id", "id", name="uq_term_relations_org_id"),
+        UniqueConstraint(
+            "org_id",
+            "rights_version_id",
+            "from_term_id",
+            "to_term_id",
+            "relation",
+            name="uq_term_relations_org_version_endpoints_kind",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "rights_version_id"],
+            ["rights_versions.org_id", "rights_versions.id"],
+            name="fk_term_relations_org_rights_version",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "rights_version_id", "from_term_id"],
+            ["terms.org_id", "terms.rights_version_id", "terms.id"],
+            name="fk_term_relations_org_version_from_term",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "rights_version_id", "to_term_id"],
+            ["terms.org_id", "terms.rights_version_id", "terms.id"],
+            name="fk_term_relations_org_version_to_term",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_TERM_REL_NO_SELF_LOOP_CHECK_SQL, name="ck_term_relations_no_self_loop"),
+        CheckConstraint(_TERM_REL_KIND_CHECK_SQL, name="ck_term_relations_relation"),
+        CheckConstraint(
+            _TERM_REL_EFFECTIVE_FROM_CHECK_SQL,
+            name="ck_term_relations_effective_from_replaces_only",
+        ),
+        Index("ix_term_relations_org_version", "org_id", "rights_version_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "organizations.id",
+            name="fk_term_relations_org_id_organizations",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    rights_version_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    from_term_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    to_term_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    relation: Mapped[str] = mapped_column(Text, nullable=False)
+    effective_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", name="fk_term_relations_created_by_users", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+class TermEvidence(Base):
+    """Immutable quote and canonical highlight geometry provenance for a published term."""
+
+    __tablename__ = "term_evidence"
+    __table_args__ = (
+        UniqueConstraint("org_id", "id", name="uq_term_evidence_org_id"),
+        ForeignKeyConstraint(
+            ["org_id", "term_id"],
+            ["terms.org_id", "terms.id"],
+            name="fk_term_evidence_org_term",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "document_id"],
+            ["documents.org_id", "documents.id"],
+            name="fk_term_evidence_org_document",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_TERM_EV_PAGE_NO_CHECK_SQL, name="ck_term_evidence_page_no_positive"),
+        CheckConstraint(_TERM_EV_BLOCK_IDS_CHECK_SQL, name="ck_term_evidence_block_ids_array"),
+        CheckConstraint(
+            _TERM_EV_QUOTE_NON_BLANK_CHECK_SQL,
+            name="ck_term_evidence_quote_non_blank",
+        ),
+        CheckConstraint(_TERM_EV_QUOTE_LENGTH_CHECK_SQL, name="ck_term_evidence_quote_length"),
+        CheckConstraint(_TERM_EV_REGIONS_CHECK_SQL, name="ck_term_evidence_regions_array"),
+        CheckConstraint(
+            _TERM_EV_LOCATION_QUALITY_CHECK_SQL,
+            name="ck_term_evidence_location_quality",
+        ),
+        CheckConstraint(
+            _TERM_EV_GEOMETRY_VERSION_CHECK_SQL,
+            name="ck_term_evidence_geometry_version_non_blank",
+        ),
+        CheckConstraint(
+            _TERM_EV_EXACT_LOCATION_CHECK_SQL,
+            name="ck_term_evidence_exact_location_invariants",
+        ),
+        Index("ix_term_evidence_org_term", "org_id", "term_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "organizations.id",
+            name="fk_term_evidence_org_id_organizations",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    term_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    page_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    block_ids: Mapped[list[str]] = mapped_column(
+        JSONB(astext_type=Text()),
+        nullable=False,
+        default=list,
+        server_default=sa_text("'[]'::jsonb"),
+    )
+    quote: Mapped[str] = mapped_column(Text, nullable=False)
+    quote_verified: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=sa_text("false"),
+    )
+    regions: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB(astext_type=Text()),
+        nullable=False,
+        default=list,
+        server_default=sa_text("'[]'::jsonb"),
+    )
+    location_quality: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="page_only",
+        server_default=sa_text("'page_only'"),
+    )
+    geometry_version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", name="fk_term_evidence_created_by_users", ondelete="SET NULL"),
         nullable=True,
     )

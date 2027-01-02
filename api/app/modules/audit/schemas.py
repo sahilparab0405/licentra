@@ -28,6 +28,7 @@ class AuditAction(StrEnum):
     DRAFT_RELATION_CREATED = "draft_relation.created"
     DRAFT_RELATION_DELETED = "draft_relation.deleted"
     CATEGORY_REVIEW_UPDATED = "category_review.updated"
+    RIGHTS_VERSION_PUBLISHED = "rights_version.published"
 
 
 class AuditEntityType(StrEnum):
@@ -42,6 +43,7 @@ class AuditEntityType(StrEnum):
     DRAFT_TERM = "draft_term"
     DRAFT_RELATION = "draft_relation"
     CATEGORY_REVIEW = "category_review"
+    RIGHTS_VERSION = "rights_version"
 
 
 class AuditEventResponse(BaseModel):

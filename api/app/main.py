@@ -31,6 +31,9 @@ from app.modules.rights.router import (
     relations_router,
 )
 from app.modules.rights.router import (
+    inventory_router as rights_inventory_router,
+)
+from app.modules.rights.router import (
     router as rights_agreements_router,
 )
 from app.storage.base import StorageAdapter
@@ -143,6 +146,7 @@ def create_app(
     application.include_router(rights_agreements_router)
     application.include_router(draft_terms_router)
     application.include_router(relations_router)
+    application.include_router(rights_inventory_router)
 
     @application.middleware("http")
     async def proxy_auth_middleware(

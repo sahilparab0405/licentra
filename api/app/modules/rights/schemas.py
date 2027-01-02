@@ -2,10 +2,11 @@
 
 import uuid
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
+from app.core.pagination import CursorPage
 from app.rights_engine.matching import RelationKind
 from app.rights_engine.types import Term
 
@@ -216,3 +217,91 @@ class CategoryReviewResponse(BaseModel):
 
 class CategoryReviewListResponse(BaseModel):
     items: list[CategoryReviewResponse]
+
+
+class PublishRightsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    terminated_effective_on: date | None = None
+    expected_term_versions: dict[uuid.UUID, Annotated[StrictInt, Field(ge=1)]] | None = None
+
+
+class TermEvidenceResponse(BaseModel):
+    id: uuid.UUID
+    term_id: uuid.UUID
+    document_id: uuid.UUID
+    page_no: int
+    block_ids: list[str]
+    quote: str
+    quote_verified: bool
+    regions: list[dict[str, Any]]
+    location_quality: LocationQuality
+    geometry_version: str | None
+    created_at: datetime
+    created_by: uuid.UUID | None
+
+
+class PublishedTermResponse(BaseModel):
+    id: uuid.UUID
+    rights_version_id: uuid.UUID
+    term_key: str
+    category: TermCategory
+    schema_version: str
+    payload: dict[str, Any]
+    payload_hash: str
+    source_document_id: uuid.UUID
+    evidence: list[TermEvidenceResponse]
+    created_at: datetime
+    created_by: uuid.UUID | None
+
+
+class TermRelationResponse(BaseModel):
+    id: uuid.UUID
+    rights_version_id: uuid.UUID
+    from_term_id: uuid.UUID
+    to_term_id: uuid.UUID
+    relation: RelationKind
+    effective_from: date | None
+    created_at: datetime
+    created_by: uuid.UUID | None
+
+
+class RightsVersionResponse(BaseModel):
+    id: uuid.UUID
+    org_id: uuid.UUID
+    agreement_id: uuid.UUID
+    version_no: int
+    category_states: dict[TermCategory, CategoryReviewState]
+    reviewed_document_ids: list[uuid.UUID]
+    terminated_effective_on: date | None
+    published_by: uuid.UUID | None
+    published_at: datetime
+    created_at: datetime
+    created_by: uuid.UUID | None
+    terms: list[PublishedTermResponse]
+    relations: list[TermRelationResponse]
+
+
+class RightsVersionListResponse(BaseModel):
+    items: list[RightsVersionResponse]
+
+
+class PublishedRightItemResponse(BaseModel):
+    id: uuid.UUID
+    rights_version_id: uuid.UUID
+    agreement_id: uuid.UUID
+    version_no: int
+    term_key: str
+    category: TermCategory
+    category_state: CategoryReviewState
+    payload: dict[str, Any]
+    payload_hash: str
+    schema_version: str
+    source_document_id: uuid.UUID
+    terminated_effective_on: date | None
+    published_at: datetime
+    evidence: list[TermEvidenceResponse]
+    created_at: datetime
+
+
+PublishedRightsListResponse = CursorPage[PublishedRightItemResponse]

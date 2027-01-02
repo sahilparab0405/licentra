@@ -3,9 +3,10 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy import Engine
 
+from app.core.pagination import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, MIN_PAGE_LIMIT
 from app.modules.identity.dependencies import (
     get_active_org_context,
     get_engine,
@@ -25,12 +26,17 @@ from app.modules.rights.schemas import (
     DraftTermListResponse,
     DraftTermResponse,
     DraftTermUpdateRequest,
+    PublishedRightsListResponse,
+    PublishRightsRequest,
+    RightsVersionListResponse,
+    RightsVersionResponse,
     TermCategory,
 )
 
 router = APIRouter(prefix="/api/v1/agreements", tags=["rights"])
 draft_terms_router = APIRouter(prefix="/api/v1/draft-terms", tags=["rights"])
 relations_router = APIRouter(prefix="/api/v1/relations", tags=["rights"])
+inventory_router = APIRouter(prefix="/api/v1/rights", tags=["rights"])
 
 
 @router.get("/{agreement_id}/draft-terms", status_code=200, response_model=DraftTermListResponse)
@@ -165,4 +171,60 @@ def upsert_category_review(
         category=category,
         body=payload,
         raw_request_id=x_request_id,
+    )
+
+
+@router.post(
+    "/{agreement_id}/publish",
+    status_code=201,
+    response_model=RightsVersionResponse,
+)
+def publish_rights_version(
+    agreement_id: uuid.UUID,
+    payload: PublishRightsRequest,
+    engine: Annotated[Engine, Depends(get_engine)],
+    context: Annotated[
+        ActiveOrgContext,
+        Depends(require_csrf_org_permission(Action.CONFIRM_AND_PUBLISH_RIGHTS)),
+    ],
+    x_request_id: Annotated[str | None, Header(alias="X-Request-ID")] = None,
+) -> RightsVersionResponse:
+    return service.publish_rights_version(
+        engine,
+        context,
+        agreement_id=agreement_id,
+        body=payload,
+        raw_request_id=x_request_id,
+    )
+
+
+@router.get(
+    "/{agreement_id}/versions",
+    status_code=200,
+    response_model=RightsVersionListResponse,
+)
+def list_rights_versions(
+    agreement_id: uuid.UUID,
+    engine: Annotated[Engine, Depends(get_engine)],
+    context: Annotated[ActiveOrgContext, Depends(get_active_org_context)],
+) -> RightsVersionListResponse:
+    return service.list_rights_versions(engine, context, agreement_id=agreement_id)
+
+
+@inventory_router.get("", status_code=200, response_model=PublishedRightsListResponse)
+def list_published_rights(
+    engine: Annotated[Engine, Depends(get_engine)],
+    context: Annotated[ActiveOrgContext, Depends(get_active_org_context)],
+    agreement_id: uuid.UUID | None = None,
+    category: TermCategory | None = None,
+    cursor: str | None = None,
+    limit: Annotated[int, Query(ge=MIN_PAGE_LIMIT, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
+) -> PublishedRightsListResponse:
+    return service.list_published_rights(
+        engine,
+        context,
+        agreement_id=agreement_id,
+        category=category,
+        cursor=cursor,
+        limit=limit,
     )

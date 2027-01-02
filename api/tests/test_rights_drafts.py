@@ -1250,7 +1250,7 @@ def _collect_routes(routes: list[Any], prefix: str = "") -> list[tuple[str, str]
 
 def test_rights_routes_unique_without_delete_draft_terms_or_publish_routes() -> None:
     app = create_app(settings=_make_settings(), startup_check=lambda _eng: None)
-    markers = ("/draft-terms", "/relations", "/categories", "/publish", "/rights")
+    markers = ("/draft-terms", "/relations", "/categories", "/publish", "/versions", "/rights")
     route_pairs = [
         (method, path)
         for method, path in _collect_routes(list(app.routes))
@@ -1270,6 +1270,9 @@ def test_rights_routes_unique_without_delete_draft_terms_or_publish_routes() -> 
         "/api/v1/relations/{relation_id}": ["delete"],
         "/api/v1/agreements/{agreement_id}/categories": ["get"],
         "/api/v1/agreements/{agreement_id}/categories/{category}": ["put"],
+        "/api/v1/agreements/{agreement_id}/publish": ["post"],
+        "/api/v1/agreements/{agreement_id}/versions": ["get"],
+        "/api/v1/rights": ["get"],
     }
 
 
