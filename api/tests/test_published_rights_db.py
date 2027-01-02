@@ -875,6 +875,43 @@ def test_t17_tenant_isolation_missing_context_and_cross_version_fks() -> None:
         _assert_fk_rejected(
             admin_engine,
             delete(Document).where(Document.id == doc_a),
+            "fk_draft_terms_org_document",
+        )
+        # Same-org, same-agreement published version + document with no draft_terms,
+        # draft_evidence, or term_evidence rows so fk_terms_org_source_document fires first.
+        agr_src_fk = _seed_agreement(app_engine, ctx_a, label="iso-src-fk")
+        doc_src_fk = _seed_document_with_pages(
+            admin_engine,
+            org_id=org_a,
+            agreement_id=agr_src_fk,
+            user_id=user_a,
+            label="iso-src-fk",
+        )
+        _set_all_reviews(app_engine, ctx_a, agr_src_fk)
+        rv_src_fk = rights_service.publish_rights_version(
+            app_engine, ctx_a, agreement_id=agr_src_fk, body=PublishRightsRequest()
+        )
+        assert rv_src_fk.version_no == 1
+        assert rv_src_fk.terms == []
+        src_fk_payload = _usage_term().model_dump(mode="json")
+        with admin_engine.begin() as conn:
+            conn.execute(
+                insert(PublishedTerm).values(
+                    id=uuid.uuid4(),
+                    org_id=org_a,
+                    rights_version_id=rv_src_fk.id,
+                    term_key="src-fk-only",
+                    category="usage",
+                    payload=src_fk_payload,
+                    payload_hash=publish_rules.compute_payload_hash(src_fk_payload),
+                    schema_version="1.0",
+                    source_document_id=doc_src_fk,
+                    created_by=user_a,
+                )
+            )
+        _assert_fk_rejected(
+            admin_engine,
+            delete(Document).where(Document.id == doc_src_fk),
             "fk_terms_org_source_document",
         )
 
