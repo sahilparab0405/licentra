@@ -853,10 +853,23 @@ def test_t17_tenant_isolation_missing_context_and_cross_version_fks() -> None:
             "fk_term_relations_org_version_to_term",
         )
 
-        # ON DELETE RESTRICT prevents removing published agreement or referenced document.
+        # ON DELETE RESTRICT prevents removing an agreement with documents or published versions,
+        # and prevents removing a document referenced by published terms.
         _assert_fk_rejected(
             admin_engine,
             delete(Agreement).where(Agreement.id == agr_a),
+            "fk_documents_org_agreement",
+        )
+        agr_no_docs = _seed_agreement(app_engine, ctx_a, label="iso-no-docs")
+        _set_all_reviews(app_engine, ctx_a, agr_no_docs)
+        rv_no_docs = rights_service.publish_rights_version(
+            app_engine, ctx_a, agreement_id=agr_no_docs, body=PublishRightsRequest()
+        )
+        assert rv_no_docs.version_no == 1
+        assert rv_no_docs.reviewed_document_ids == []
+        _assert_fk_rejected(
+            admin_engine,
+            delete(Agreement).where(Agreement.id == agr_no_docs),
             "fk_rights_versions_org_agreement",
         )
         _assert_fk_rejected(
@@ -928,7 +941,7 @@ def test_t17_publish_lifecycle_gates_routes_and_inventory_pagination() -> None:
                 ],
             ),
         )
-        rights_service.update_draft_term(
+        t_grant = rights_service.update_draft_term(
             app_engine,
             ctx_a,
             draft_term_id=t_grant.id,
