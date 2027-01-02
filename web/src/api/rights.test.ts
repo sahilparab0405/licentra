@@ -14,6 +14,9 @@ import {
   listCategoryReviews,
   listDraftRelations,
   listDraftTerms,
+  listPublishedRights,
+  listRightsVersions,
+  publishRightsVersion,
   updateDraftTerm,
   upsertCategoryReview,
   type AgreementResponse,
@@ -21,8 +24,11 @@ import {
   type DraftEvidenceResponse,
   type DraftRelationResponse,
   type DraftTermResponse,
+  type PublishedRightItemResponse,
+  type RightsVersionResponse,
 } from "./rights";
 import { createEmptyTerm, type DraftEvidenceInput } from "../lib/rightsTerms";
+import { buildRightsPath, parseRoute } from "../lib/routes";
 
 const ORG_ID = "11111111-1111-1111-1111-111111111111";
 const USER_ID = "22222222-2222-2222-2222-222222222222";
@@ -457,5 +463,191 @@ describe("rights API client", () => {
     const abortErr = new DOMException("Aborted", "AbortError");
     vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockRejectedValueOnce(abortErr));
     await expect(listDraftTerms(AGREEMENT_ID)).rejects.toBe(abortErr);
+  });
+
+  it("publishes rights version, parses 422 gate errors, and does not retry 409 conflicts", async () => {
+    document.cookie = `${CSRF_COOKIE_NAME}=pub-csrf; Path=/`;
+    const sampleVersion: RightsVersionResponse = {
+      id: "99999999-9999-9999-9999-999999999999",
+      org_id: ORG_ID,
+      agreement_id: AGREEMENT_ID,
+      version_no: 1,
+      category_states: {
+        usage: "present",
+        editing: "confirmed_absent",
+        approval: "confirmed_absent",
+        exclusivity: "unclear",
+        ownership: "confirmed_absent",
+        extension_option: "confirmed_absent",
+        termination: "confirmed_absent",
+      },
+      reviewed_document_ids: [DOCUMENT_ID],
+      terminated_effective_on: "2027-06-30",
+      published_by: USER_ID,
+      published_at: NOW,
+      created_at: NOW,
+      created_by: USER_ID,
+      terms: [
+        {
+          id: TERM_ID,
+          rights_version_id: "99999999-9999-9999-9999-999999999999",
+          term_key: "usage-1",
+          category: "usage",
+          schema_version: "1.0",
+          payload: { category: "usage", effect: "grant" },
+          payload_hash: "a".repeat(64),
+          source_document_id: DOCUMENT_ID,
+          evidence: [],
+          created_at: NOW,
+          created_by: USER_ID,
+        },
+      ],
+      relations: [],
+    };
+    const gateProblem = new Response(
+      JSON.stringify({
+        type: "about:blank",
+        title: "Agreement is not ready to publish",
+        status: 422,
+        code: "publish_validation_failed",
+        errors: [
+          {
+            code: "missing_verified_evidence",
+            message: "Active term requires verified evidence.",
+            category: "usage",
+            term_key: "usage-1",
+          },
+          { code: 123, message: "ignored malformed entry" },
+        ],
+      }),
+      { status: 422, headers: { "content-type": "application/problem+json" } },
+    );
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonRes(sampleVersion, 201))
+      .mockResolvedValueOnce(gateProblem)
+      .mockResolvedValueOnce(problemRes("row_version_conflict", 409))
+      .mockResolvedValueOnce(problemRes("duplicate_version", 409))
+      .mockResolvedValueOnce(problemRes("unauthenticated", 401))
+      .mockResolvedValueOnce(
+        new Response("<html>waking</html>", { status: 503, headers: { "content-type": "text/html" } }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const okRes = await publishRightsVersion(AGREEMENT_ID, {
+      terminated_effective_on: "2027-06-30",
+      expected_term_versions: { [TERM_ID]: 2 },
+    });
+    expect(okRes.kind).toBe("ok");
+    expect(fetchMock.mock.calls[0][0]).toBe(`/api/v1/agreements/${AGREEMENT_ID}/publish`);
+    expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
+    expect((fetchMock.mock.calls[0][1]?.headers as Headers).get(CSRF_HEADER_NAME)).toBe("pub-csrf");
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      terminated_effective_on: "2027-06-30",
+      expected_term_versions: { [TERM_ID]: 2 },
+    });
+
+    const gateRes = await publishRightsVersion(AGREEMENT_ID, {});
+    expect(gateRes).toMatchObject({
+      kind: "error",
+      status: 422,
+      code: "publish_validation_failed",
+      errors: [
+        {
+          code: "missing_verified_evidence",
+          message: "Active term requires verified evidence.",
+          category: "usage",
+          term_key: "usage-1",
+        },
+      ],
+    });
+
+    expect(await publishRightsVersion(AGREEMENT_ID, {})).toMatchObject({
+      kind: "error",
+      status: 409,
+      code: "row_version_conflict",
+    });
+    expect(await publishRightsVersion(AGREEMENT_ID, {})).toMatchObject({
+      kind: "error",
+      status: 409,
+      code: "duplicate_version",
+    });
+    expect(await publishRightsVersion(AGREEMENT_ID, {})).toEqual({ kind: "unauthenticated" });
+    expect(await publishRightsVersion(AGREEMENT_ID, {})).toEqual({ kind: "unavailable" });
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it("lists versions and published rights preserving unclear and rejecting invalid category_state", async () => {
+    const sampleItem: PublishedRightItemResponse = {
+      id: TERM_ID,
+      rights_version_id: "99999999-9999-9999-9999-999999999999",
+      agreement_id: AGREEMENT_ID,
+      version_no: 2,
+      term_key: "excl-1",
+      category: "exclusivity",
+      category_state: "unclear",
+      payload: { category: "exclusivity", restricted_party: "unclear" },
+      payload_hash: "b".repeat(64),
+      schema_version: "1.0",
+      source_document_id: DOCUMENT_ID,
+      terminated_effective_on: null,
+      published_at: NOW,
+      evidence: [],
+      created_at: NOW,
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonRes({ items: [] }, 200))
+      .mockResolvedValueOnce(jsonRes({ items: [{ id: "bad", version_no: 1 }] }, 200))
+      .mockResolvedValueOnce(jsonRes({ items: [sampleItem], next_cursor: "cur-2" }, 200))
+      .mockResolvedValueOnce(
+        jsonRes({ items: [{ ...sampleItem, category_state: "approved" }], next_cursor: null }, 200),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await listRightsVersions(AGREEMENT_ID)).toEqual({ kind: "ok", data: { items: [] } });
+    expect(await listRightsVersions(AGREEMENT_ID)).toMatchObject({
+      kind: "error",
+      code: "invalid_response",
+    });
+
+    const inv = await listPublishedRights({
+      agreementId: AGREEMENT_ID,
+      category: "exclusivity",
+      cursor: "cur-1",
+      limit: 20,
+    });
+    expect(inv).toEqual({ kind: "ok", data: { items: [sampleItem], next_cursor: "cur-2" } });
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      `/api/v1/rights?agreement_id=${AGREEMENT_ID}&category=exclusivity&cursor=cur-1&limit=20`,
+    );
+
+    expect(await listPublishedRights()).toMatchObject({ kind: "error", code: "invalid_response" });
+
+    // Verify /rights route parsing and building.
+    expect(parseRoute("/rights")).toEqual({
+      kind: "rights_inventory",
+      agreementId: null,
+      invalidAgreementId: false,
+      category: null,
+    });
+    expect(parseRoute("/rights", `?agreementId=${AGREEMENT_ID}&category=exclusivity`)).toEqual({
+      kind: "rights_inventory",
+      agreementId: AGREEMENT_ID,
+      invalidAgreementId: false,
+      category: "exclusivity",
+    });
+    expect(parseRoute("/rights", "?agreementId=not-a-uuid&category=bogus")).toEqual({
+      kind: "rights_inventory",
+      agreementId: null,
+      invalidAgreementId: true,
+      category: null,
+    });
+    expect(buildRightsPath({ agreementId: AGREEMENT_ID, category: "usage" })).toBe(
+      `/rights?agreementId=${AGREEMENT_ID}&category=usage`,
+    );
+    expect(buildRightsPath()).toBe("/rights");
+    expect(() => buildRightsPath({ agreementId: "bad-id" })).toThrow(RangeError);
   });
 });

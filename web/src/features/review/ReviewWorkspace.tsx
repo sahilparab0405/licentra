@@ -15,6 +15,8 @@ import {
   listCategoryReviews,
   listDraftRelations,
   listDraftTerms,
+  listRightsVersions,
+  publishRightsVersion,
   updateDraftTerm,
   upsertCategoryReview,
   type AgreementResponse,
@@ -25,14 +27,18 @@ import {
   type DraftTermCreateBody,
   type DraftTermResponse,
   type DraftTermUpdateBody,
+  type PublishGateError,
+  type RightsVersionResponse,
 } from "../../api/rights";
 import { mapEvidenceToHighlight, type CategoryReviewState, type TermCategory } from "../../lib/rightsTerms";
-import { buildAgreementReviewPath, isUuid } from "../../lib/routes";
+import { buildAgreementReviewPath, buildRightsPath, isUuid } from "../../lib/routes";
 import { CategoryChecklist } from "./CategoryChecklist";
 import { CategoryForm } from "./CategoryForm";
 import { PdfViewer, type ManualEvidenceSelection } from "./PdfViewer";
+import { PublishPanel, type PublishOutcome } from "./PublishPanel";
 import { RelationEditor } from "./RelationEditor";
 import { TermList } from "./TermList";
+import { VersionHistory } from "./VersionHistory";
 import "./ReviewWorkspace.css";
 
 export interface ReviewWorkspaceProps {
@@ -46,7 +52,7 @@ export interface ReviewWorkspaceProps {
   readonly onBackHome: () => void;
 }
 
-type WorkspaceTab = "terms" | "relations" | "checklist";
+type WorkspaceTab = "terms" | "relations" | "checklist" | "versions";
 
 interface FormState {
   readonly mode: "create" | "edit";
@@ -130,10 +136,23 @@ export function ReviewWorkspace({
 
   const [savingCategory, setSavingCategory] = useState<TermCategory | null>(null);
   const [checklistError, setChecklistError] = useState<string | null>(null);
+
+  const [versions, setVersions] = useState<RightsVersionResponse[]>([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [versionsError, setVersionsError] = useState<string | null>(null);
+  const [versionsReloadNonce, setVersionsReloadNonce] = useState(0);
+  const [publishing, setPublishing] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [publishGateErrors, setPublishGateErrors] = useState<PublishGateError[]>([]);
+  const [lastPublished, setLastPublished] = useState<RightsVersionResponse | null>(null);
+
   const unauthNotifiedRef = useRef(false);
   const onUnauthenticatedRef = useRef(onUnauthenticated);
   const blocksRequestSeqRef = useRef(0);
   const loadMoreControllerRef = useRef<AbortController | null>(null);
+  const publishingRef = useRef(false);
+  const versionsRequestSeqRef = useRef(0);
+  const versionsControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     onUnauthenticatedRef.current = onUnauthenticated;
@@ -463,6 +482,122 @@ export function ReviewWorkspace({
     }
   };
 
+  // Lazy-load immutable published versions when viewing the Versions & publish tab.
+  useEffect(() => {
+    if (loadStatus !== "ready" || activeTab !== "versions") {
+      return;
+    }
+    versionsControllerRef.current?.abort();
+    const requestSeq = ++versionsRequestSeqRef.current;
+    const controller = new AbortController();
+    versionsControllerRef.current = controller;
+    let active = true;
+
+    async function loadVersions(): Promise<void> {
+      setVersionsLoading(true);
+      setVersionsError(null);
+      try {
+        const res = await listRightsVersions(agreementId, controller.signal);
+        if (!active || requestSeq !== versionsRequestSeqRef.current) return;
+        if (res.kind === "unauthenticated") {
+          notifyUnauthenticated();
+          return;
+        }
+        if (res.kind === "unavailable") {
+          setVersionsError("The server is temporarily unavailable. Please retry.");
+          setVersionsLoading(false);
+          return;
+        }
+        if (res.kind === "error") {
+          setVersionsError(res.message);
+          setVersionsLoading(false);
+          return;
+        }
+        setVersions(res.data.items);
+        setVersionsLoading(false);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (active && requestSeq === versionsRequestSeqRef.current) {
+          setVersionsError("Unable to load published versions.");
+          setVersionsLoading(false);
+        }
+      } finally {
+        if (versionsControllerRef.current === controller) {
+          versionsControllerRef.current = null;
+        }
+      }
+    }
+
+    void loadVersions();
+    return () => {
+      active = false;
+      controller.abort();
+      if (versionsControllerRef.current === controller) {
+        versionsControllerRef.current = null;
+      }
+    };
+  }, [agreementId, activeTab, loadStatus, versionsReloadNonce, notifyUnauthenticated]);
+
+  const handlePublish = async (terminatedEffectiveOn: string | null): Promise<PublishOutcome> => {
+    if (!canMutate || publishingRef.current) {
+      return "error";
+    }
+    publishingRef.current = true;
+    setPublishing(true);
+    setLastPublished(null);
+    setPublishError(null);
+    setPublishGateErrors([]);
+
+    // Snapshot every draft term row_version (including rejected terms).
+    const expectedTermVersions: Record<string, number> = {};
+    for (const term of terms) {
+      expectedTermVersions[term.id] = term.row_version;
+    }
+
+    try {
+      const res = await publishRightsVersion(
+        agreementId,
+        {
+          terminated_effective_on: terminatedEffectiveOn,
+          expected_term_versions: expectedTermVersions,
+        },
+        { csrfTokenFallback: session.csrf_token },
+      );
+      if (res.kind === "unauthenticated") {
+        onUnauthenticated();
+        return "error";
+      }
+      if (res.kind === "unavailable") {
+        setPublishError("Server temporarily unavailable. Your draft state was preserved.");
+        return "error";
+      }
+      if (res.kind === "error") {
+        if (res.code === "row_version_conflict") {
+          setConflictBanner(res.message);
+          return "conflict";
+        }
+        setPublishError(res.message);
+        if (res.errors && res.errors.length > 0) {
+          setPublishGateErrors(res.errors);
+        }
+        return "error";
+      }
+      // Invalidate any in-flight GET /versions so a stale snapshot cannot overwrite this version.
+      versionsRequestSeqRef.current += 1;
+      versionsControllerRef.current?.abort();
+      versionsControllerRef.current = null;
+      setVersionsLoading(false);
+      setVersionsError(null);
+      setLastPublished(res.data);
+      setConflictBanner(null);
+      setVersions((prev) => [res.data, ...prev.filter((v) => v.id !== res.data.id)]);
+      return "published";
+    } finally {
+      publishingRef.current = false;
+      setPublishing(false);
+    }
+  };
+
   const handleReloadLatestTerms = useCallback(async () => {
     const res = await listDraftTerms(agreementId);
     if (res.kind === "unauthenticated") {
@@ -674,6 +809,13 @@ export function ReviewWorkspace({
           >
             Retry
           </button>
+          <button
+            type="button"
+            className="review-btn"
+            onClick={() => onNavigate(buildRightsPath({ agreementId }))}
+          >
+            Rights inventory
+          </button>
           <button type="button" className="review-btn" onClick={onBackHome}>
             Back home
           </button>
@@ -698,6 +840,13 @@ export function ReviewWorkspace({
               Read-only access
             </span>
           )}
+          <button
+            type="button"
+            className="review-btn"
+            onClick={() => onNavigate(buildRightsPath({ agreementId }))}
+          >
+            Rights inventory
+          </button>
           <button type="button" className="review-btn" onClick={onBackHome}>
             Back home
           </button>
@@ -897,6 +1046,13 @@ export function ReviewWorkspace({
             >
               Checklist ({reviews.length}/7)
             </button>
+            <button
+              type="button"
+              className={`review-tab${activeTab === "versions" ? " review-tab-active" : ""}`}
+              onClick={() => setActiveTab("versions")}
+            >
+              Versions &amp; publish
+            </button>
           </nav>
 
           {activeTab === "terms" && (
@@ -984,6 +1140,27 @@ export function ReviewWorkspace({
               serverError={checklistError}
               onSave={handleSaveCategory}
             />
+          )}
+
+          {activeTab === "versions" && (
+            <>
+              <PublishPanel
+                terms={terms}
+                reviews={reviews}
+                canMutate={canMutate}
+                publishing={publishing}
+                publishError={publishError}
+                publishGateErrors={publishGateErrors}
+                lastPublished={lastPublished}
+                onPublish={handlePublish}
+              />
+              <VersionHistory
+                versions={versions}
+                loading={versionsLoading}
+                error={versionsError}
+                onRetry={() => setVersionsReloadNonce((n) => n + 1)}
+              />
+            </>
           )}
         </div>
       </div>

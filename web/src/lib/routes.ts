@@ -1,8 +1,8 @@
 /**
- * Pure URL route parsing and building for T16-D (zero dependencies, no browser globals).
- *
- * History API integration is reserved for T16-D2.
+ * Pure URL route parsing and building for T16/T17 UI (zero dependencies, no browser globals).
  */
+
+import { ALL_TERM_CATEGORIES, type TermCategory } from "./rightsTerms";
 
 export type AppRoute =
   | { readonly kind: "home" }
@@ -12,10 +12,17 @@ export type AppRoute =
       readonly documentId: string | null;
       readonly invalidDocumentId: boolean;
     }
+  | {
+      readonly kind: "rights_inventory";
+      readonly agreementId: string | null;
+      readonly invalidAgreementId: boolean;
+      readonly category: TermCategory | null;
+    }
   | { readonly kind: "not_found"; readonly pathname: string };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AGREEMENT_REVIEW_RE = /^\/agreements\/([^/]+)\/review$/;
+const VALID_CATEGORIES: ReadonlySet<string> = new Set<TermCategory>(ALL_TERM_CATEGORIES);
 
 /** Return true iff ``value`` matches canonical 8-4-4-4-12 UUID hexadecimal format. */
 export function isUuid(value: string): boolean {
@@ -80,12 +87,52 @@ export function parseRoute(pathname: string, search = ""): AppRoute {
     };
   }
 
+  if (pathname === "/rights") {
+    const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+    const rawAgrId = params.get("agreementId")?.trim() ?? "";
+    let agreementId: string | null = null;
+    let invalidAgreementId = false;
+    if (rawAgrId) {
+      if (isUuid(rawAgrId)) {
+        agreementId = rawAgrId;
+      } else {
+        invalidAgreementId = true;
+      }
+    }
+    const rawCategory = params.get("category")?.trim() ?? "";
+    const category = VALID_CATEGORIES.has(rawCategory) ? (rawCategory as TermCategory) : null;
+    return { kind: "rights_inventory", agreementId, invalidAgreementId, category };
+  }
+
   return { kind: "not_found", pathname };
 }
 
 /** Return the home route path. */
 export function buildHomePath(): string {
   return "/";
+}
+
+/**
+ * Build the ``/rights`` path with optional ``agreementId`` and ``category`` query parameters.
+ * Throws ``RangeError`` if a non-empty ``agreementId`` is not a valid UUID.
+ */
+export function buildRightsPath(filters?: {
+  agreementId?: string | null;
+  category?: TermCategory | null;
+}): string {
+  const params = new URLSearchParams();
+  const rawAgrId = filters?.agreementId?.trim() ?? "";
+  if (rawAgrId) {
+    if (!isUuid(rawAgrId)) {
+      throw new RangeError(`Invalid agreementId UUID: ${filters?.agreementId}`);
+    }
+    params.set("agreementId", rawAgrId);
+  }
+  if (filters?.category && VALID_CATEGORIES.has(filters.category)) {
+    params.set("category", filters.category);
+  }
+  const query = params.toString();
+  return query ? `/rights?${query}` : "/rights";
 }
 
 /**

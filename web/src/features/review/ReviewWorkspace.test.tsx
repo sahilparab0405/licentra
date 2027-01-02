@@ -253,7 +253,7 @@ describe("ReviewWorkspace", () => {
     vi.unstubAllGlobals();
   });
 
-  it("loads agreement, bridges exact vs page_only evidence, paginates blocks, and excludes Confirm all / Publish / AI UI", async () => {
+  it("loads agreement, bridges exact vs page_only evidence, paginates blocks, and excludes Confirm all / AI UI", async () => {
     vi.stubGlobal("fetch", defaultFetchHandler());
 
     render(
@@ -289,9 +289,10 @@ describe("ReviewWorkspace", () => {
     expect(screen.getByTestId("mock-pdf-viewer")).toHaveTextContent("verified:false");
     expect(await screen.findByTestId("page-text-source")).toHaveTextContent("needs_manual · v1.0");
 
-    // Guard invariants: NO "Confirm all", NO publication UI, NO AI extraction buttons.
+    // Guard invariants: NO "Confirm all", NO AI extraction buttons; T17 publish lives inside Versions & publish tab.
     expect(screen.queryByRole("button", { name: /confirm all/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /publish/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^publish version$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /versions & publish/i })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /\b(extract|ai|llm)\b/i })).not.toBeInTheDocument();
     expect(lastPdfViewerProps?.pageGeometryVersion).toBe("1.0");
   });
@@ -832,5 +833,552 @@ describe("ReviewWorkspace", () => {
     expect(onUnauthenticated).not.toHaveBeenCalled();
     expect(screen.getByText("Page 2 intact block")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("requires confirmation, sends all expected_term_versions incl. rejected, prevents double submit, and renders immutable history", async () => {
+    const VERSION_ID = "99999999-9999-9999-9999-999999999999";
+    const PUB_TERM_1 = "aaaaaaaa-1111-1111-1111-111111111111";
+    const PUB_TERM_2 = "bbbbbbbb-2222-2222-2222-222222222222";
+    const REL_ID = "cccccccc-3333-3333-3333-333333333333";
+    const EV_PUB = "dddddddd-4444-4444-4444-444444444444";
+
+    const publishedVersion = {
+      id: VERSION_ID,
+      org_id: ORG_ID,
+      agreement_id: AGREEMENT_ID,
+      version_no: 2,
+      category_states: {
+        usage: "present",
+        editing: "confirmed_absent",
+        approval: "confirmed_absent",
+        exclusivity: "unclear",
+        ownership: "confirmed_absent",
+        extension_option: "confirmed_absent",
+        termination: "confirmed_absent",
+      },
+      reviewed_document_ids: [DOCUMENT_ID],
+      terminated_effective_on: "2027-08-15",
+      published_by: USER_ID,
+      published_at: NOW,
+      created_at: NOW,
+      created_by: USER_ID,
+      terms: [
+        {
+          id: PUB_TERM_1,
+          rights_version_id: VERSION_ID,
+          term_key: "usage-1",
+          category: "usage",
+          schema_version: "1.0",
+          payload: { category: "usage", effect: "grant" },
+          payload_hash: "c".repeat(64),
+          source_document_id: DOCUMENT_ID,
+          evidence: [
+            {
+              id: EV_PUB,
+              term_id: PUB_TERM_1,
+              document_id: DOCUMENT_ID,
+              page_no: 1,
+              block_ids: ["p1-b01"],
+              quote: "Organic posts permitted",
+              quote_verified: true,
+              regions: [{ page: 1, rects: [{ x0: 0.1, y0: 0.2, x1: 0.8, y1: 0.3 }] }],
+              location_quality: "exact",
+              geometry_version: "1.0",
+              created_at: NOW,
+              created_by: USER_ID,
+            },
+          ],
+          created_at: NOW,
+          created_by: USER_ID,
+        },
+        {
+          id: PUB_TERM_2,
+          rights_version_id: VERSION_ID,
+          term_key: "usage-2",
+          category: "usage",
+          schema_version: "1.0",
+          payload: { category: "usage", effect: "prohibition" },
+          payload_hash: "d".repeat(64),
+          source_document_id: DOCUMENT_ID,
+          evidence: [],
+          created_at: NOW,
+          created_by: USER_ID,
+        },
+      ],
+      relations: [
+        {
+          id: REL_ID,
+          rights_version_id: VERSION_ID,
+          from_term_id: PUB_TERM_2,
+          to_term_id: PUB_TERM_1,
+          relation: "exception_to",
+          effective_from: null,
+          created_at: NOW,
+          created_by: USER_ID,
+        },
+      ],
+    };
+
+    const baseTerms = sampleTerms();
+    const terms: DraftTermResponse[] = [
+      { ...baseTerms[0], term_key: "usage-1", review_status: "confirmed", row_version: 3 },
+      { ...baseTerms[1], term_key: "rejected-1", review_status: "rejected", row_version: 5 },
+    ];
+    const baseHandler = defaultFetchHandler(terms);
+    let resolvePublish: ((res: Response) => void) | null = null;
+    let publishCalls = 0;
+    let lastPublishBody: Record<string, unknown> | null = null;
+    const onNavigate = vi.fn();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === `/api/v1/agreements/${AGREEMENT_ID}/versions` && method === "GET") {
+          return jsonRes({ items: [] });
+        }
+        if (url === `/api/v1/agreements/${AGREEMENT_ID}/publish` && method === "POST") {
+          publishCalls += 1;
+          lastPublishBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          return new Promise<Response>((resolve) => {
+            resolvePublish = resolve;
+          });
+        }
+        return baseHandler(input, init);
+      }),
+    );
+
+    render(
+      <ReviewWorkspace
+        agreementId={AGREEMENT_ID}
+        urlDocumentId={DOCUMENT_ID}
+        invalidUrlDocumentId={false}
+        session={makeSession(true)}
+        onUnauthenticated={vi.fn()}
+        onNavigate={onNavigate}
+        onBackHome={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Synthetic Creator Deal")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Rights inventory" }));
+    expect(onNavigate).toHaveBeenCalledWith(`/rights?agreementId=${AGREEMENT_ID}`);
+
+    fireEvent.click(screen.getByRole("button", { name: /versions & publish/i }));
+    expect(await screen.findByText("No published versions yet.")).toBeInTheDocument();
+
+    const publishBtn = screen.getByRole("button", { name: "Publish version" });
+    expect(publishBtn).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText(/terminated effective on/i), {
+      target: { value: "2027-08-15" },
+    });
+    fireEvent.click(screen.getByLabelText(/i confirm this snapshot should be published/i));
+    expect(publishBtn).toBeEnabled();
+
+    // Submit twice synchronously -> only one POST sent while in flight.
+    fireEvent.click(publishBtn);
+    fireEvent.click(publishBtn);
+    expect(publishCalls).toBe(1);
+    expect(lastPublishBody).toEqual({
+      terminated_effective_on: "2027-08-15",
+      expected_term_versions: {
+        [TERM_ID_1]: 3,
+        [TERM_ID_2]: 5,
+      },
+    });
+
+    expect(resolvePublish).not.toBeNull();
+    await act(async () => {
+      resolvePublish!(jsonRes(publishedVersion, 201));
+    });
+
+    expect(await screen.findByTestId("publish-success")).toHaveTextContent("v2");
+    expect(screen.getByTestId("rights-version-v2")).toHaveTextContent("Terminated 2027-08-15");
+    expect(screen.getByTestId("rights-version-v2")).toHaveTextContent(
+      "exclusivity: unclear — review required",
+    );
+    expect(screen.getByTestId("rights-version-v2")).toHaveTextContent("usage-2 exception_to usage-1");
+    expect(screen.getByRole("button", { name: "Publish version" })).toBeDisabled();
+    // Historical view exposes zero edit/delete actions.
+    expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
+  });
+
+  it("renders 422 gate errors preserving date input, handles 409 non-destructively, and gates publish for read-only roles", async () => {
+    const terms: DraftTermResponse[] = [
+      { ...sampleTerms()[0], term_key: "usage-1", review_status: "confirmed" },
+    ];
+    const baseHandler = defaultFetchHandler(terms);
+    let publishAttempt = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === `/api/v1/agreements/${AGREEMENT_ID}/versions` && method === "GET") {
+          return jsonRes({ items: [] });
+        }
+        if (url === `/api/v1/agreements/${AGREEMENT_ID}/publish` && method === "POST") {
+          publishAttempt += 1;
+          if (publishAttempt === 1) {
+            return new Response(
+              JSON.stringify({
+                type: "about:blank",
+                title: "Not ready",
+                status: 422,
+                code: "publish_validation_failed",
+                errors: [
+                  {
+                    code: "missing_verified_evidence",
+                    message: "Every active term needs verified evidence.",
+                    category: "usage",
+                    term_key: "usage-1",
+                  },
+                ],
+              }),
+              { status: 422, headers: { "content-type": "application/problem+json" } },
+            );
+          }
+          return problemRes("row_version_conflict", 409);
+        }
+        return baseHandler(input, init);
+      }),
+    );
+
+    const { unmount } = render(
+      <ReviewWorkspace
+        agreementId={AGREEMENT_ID}
+        urlDocumentId={DOCUMENT_ID}
+        invalidUrlDocumentId={false}
+        session={makeSession(true)}
+        onUnauthenticated={vi.fn()}
+        onNavigate={vi.fn()}
+        onBackHome={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Synthetic Creator Deal")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /versions & publish/i }));
+    await screen.findByText("No published versions yet.");
+
+    const dateInput = screen.getByLabelText(/terminated effective on/i) as HTMLInputElement;
+    fireEvent.change(dateInput, { target: { value: "2027-09-01" } });
+    fireEvent.click(screen.getByLabelText(/i confirm this snapshot should be published/i));
+    fireEvent.click(screen.getByRole("button", { name: "Publish version" }));
+
+    expect(await screen.findByTestId("publish-gate-errors")).toHaveTextContent(
+      "missing_verified_evidence [usage] (usage-1): Every active term needs verified evidence.",
+    );
+    expect(dateInput.value).toBe("2027-09-01");
+
+    // Trigger 409 conflict -> banner appears, confirmation resets, date preserved, zero auto-retry.
+    fireEvent.click(screen.getByRole("button", { name: "Publish version" }));
+    expect(await screen.findByTestId("conflict-banner")).toBeInTheDocument();
+    expect(publishAttempt).toBe(2);
+    expect(dateInput.value).toBe("2027-09-01");
+    expect(screen.getByLabelText(/i confirm this snapshot should be published/i)).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Publish version" })).toBeDisabled();
+
+    unmount();
+
+    // Read-only role hides publish form and displays notice.
+    render(
+      <ReviewWorkspace
+        agreementId={AGREEMENT_ID}
+        urlDocumentId={DOCUMENT_ID}
+        invalidUrlDocumentId={false}
+        session={makeSession(false)}
+        onUnauthenticated={vi.fn()}
+        onNavigate={vi.fn()}
+        onBackHome={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Synthetic Creator Deal")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /versions & publish/i }));
+    expect(await screen.findByTestId("publish-readonly-notice")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /publish version/i })).not.toBeInTheDocument();
+  });
+
+  it("ignores stale GET /versions resolving after publish succeeds (F-1)", async () => {
+    const VERSION_ID = "99999999-9999-9999-9999-999999999999";
+    const publishedV2 = {
+      id: VERSION_ID,
+      org_id: ORG_ID,
+      agreement_id: AGREEMENT_ID,
+      version_no: 2,
+      category_states: {
+        usage: "present",
+        editing: "confirmed_absent",
+        approval: "confirmed_absent",
+        exclusivity: "confirmed_absent",
+        ownership: "confirmed_absent",
+        extension_option: "confirmed_absent",
+        termination: "confirmed_absent",
+      },
+      reviewed_document_ids: [DOCUMENT_ID],
+      terminated_effective_on: null,
+      published_by: USER_ID,
+      published_at: NOW,
+      created_at: NOW,
+      created_by: USER_ID,
+      terms: [],
+      relations: [],
+    };
+    const terms: DraftTermResponse[] = [
+      { ...sampleTerms()[0], term_key: "usage-1", review_status: "confirmed" },
+    ];
+    const baseHandler = defaultFetchHandler(terms);
+    let resolveStaleVersions: ((res: Response) => void) | null = null;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === `/api/v1/agreements/${AGREEMENT_ID}/versions` && method === "GET") {
+          return new Promise<Response>((resolve) => {
+            resolveStaleVersions = resolve;
+          });
+        }
+        if (url === `/api/v1/agreements/${AGREEMENT_ID}/publish` && method === "POST") {
+          return jsonRes(publishedV2, 201);
+        }
+        return baseHandler(input, init);
+      }),
+    );
+
+    render(
+      <ReviewWorkspace
+        agreementId={AGREEMENT_ID}
+        urlDocumentId={DOCUMENT_ID}
+        invalidUrlDocumentId={false}
+        session={makeSession(true)}
+        onUnauthenticated={vi.fn()}
+        onNavigate={vi.fn()}
+        onBackHome={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Synthetic Creator Deal")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /versions & publish/i }));
+    await waitFor(() => expect(resolveStaleVersions).not.toBeNull());
+
+    fireEvent.click(screen.getByLabelText(/i confirm this snapshot should be published/i));
+    fireEvent.click(screen.getByRole("button", { name: "Publish version" }));
+    expect(await screen.findByTestId("rights-version-v2")).toBeInTheDocument();
+
+    // Late GET /versions resolves with empty list -> must NOT overwrite newly published v2.
+    await act(async () => {
+      resolveStaleVersions!(jsonRes({ items: [] }));
+    });
+    expect(screen.getByTestId("rights-version-v2")).toBeInTheDocument();
+    expect(screen.queryByText("No published versions yet.")).not.toBeInTheDocument();
+  });
+
+  it("clears stale success banner on subsequent failed publish (F-2)", async () => {
+    const VERSION_ID = "99999999-9999-9999-9999-999999999999";
+    const publishedV2 = {
+      id: VERSION_ID,
+      org_id: ORG_ID,
+      agreement_id: AGREEMENT_ID,
+      version_no: 2,
+      category_states: {
+        usage: "present",
+        editing: "confirmed_absent",
+        approval: "confirmed_absent",
+        exclusivity: "confirmed_absent",
+        ownership: "confirmed_absent",
+        extension_option: "confirmed_absent",
+        termination: "confirmed_absent",
+      },
+      reviewed_document_ids: [DOCUMENT_ID],
+      terminated_effective_on: null,
+      published_by: USER_ID,
+      published_at: NOW,
+      created_at: NOW,
+      created_by: USER_ID,
+      terms: [],
+      relations: [],
+    };
+    const terms: DraftTermResponse[] = [
+      { ...sampleTerms()[0], term_key: "usage-1", review_status: "confirmed" },
+    ];
+    const baseHandler = defaultFetchHandler(terms);
+    let publishAttempt = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === `/api/v1/agreements/${AGREEMENT_ID}/versions` && method === "GET") {
+          return jsonRes({ items: [] });
+        }
+        if (url === `/api/v1/agreements/${AGREEMENT_ID}/publish` && method === "POST") {
+          publishAttempt += 1;
+          if (publishAttempt === 1) {
+            return jsonRes(publishedV2, 201);
+          }
+          return new Response(
+            JSON.stringify({
+              type: "about:blank",
+              title: "Not ready",
+              status: 422,
+              code: "publish_validation_failed",
+              errors: [{ code: "term_not_decided", message: "Confirm all terms first." }],
+            }),
+            { status: 422, headers: { "content-type": "application/problem+json" } },
+          );
+        }
+        return baseHandler(input, init);
+      }),
+    );
+
+    render(
+      <ReviewWorkspace
+        agreementId={AGREEMENT_ID}
+        urlDocumentId={DOCUMENT_ID}
+        invalidUrlDocumentId={false}
+        session={makeSession(true)}
+        onUnauthenticated={vi.fn()}
+        onNavigate={vi.fn()}
+        onBackHome={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Synthetic Creator Deal")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /versions & publish/i }));
+    await screen.findByText("No published versions yet.");
+
+    const confirmBox = screen.getByLabelText(/i confirm this snapshot should be published/i);
+    const publishBtn = screen.getByRole("button", { name: "Publish version" });
+    fireEvent.click(confirmBox);
+    fireEvent.click(publishBtn);
+    expect(await screen.findByTestId("publish-success")).toHaveTextContent("v2");
+
+    // Second attempt fails -> previous success banner must be cleared.
+    fireEvent.click(confirmBox);
+    fireEvent.click(publishBtn);
+    expect(await screen.findByTestId("publish-error")).toBeInTheDocument();
+    expect(screen.queryByTestId("publish-success")).not.toBeInTheDocument();
+    expect(screen.getByTestId("publish-gate-errors")).toHaveTextContent("term_not_decided");
+  });
+
+  it("resets confirmation on 409 conflict, requires re-confirmation, and sends refreshed expected_term_versions after Reload latest (F-3)", async () => {
+    const initialTerm: DraftTermResponse = {
+      ...sampleTerms()[0],
+      term_key: "usage-1",
+      review_status: "confirmed",
+      row_version: 1,
+    };
+    const refreshedTerm: DraftTermResponse = {
+      ...initialTerm,
+      row_version: 2,
+    };
+    const publishedV3 = {
+      id: "99999999-9999-9999-9999-999999999999",
+      org_id: ORG_ID,
+      agreement_id: AGREEMENT_ID,
+      version_no: 3,
+      category_states: {
+        usage: "present",
+        editing: "confirmed_absent",
+        approval: "confirmed_absent",
+        exclusivity: "confirmed_absent",
+        ownership: "confirmed_absent",
+        extension_option: "confirmed_absent",
+        termination: "confirmed_absent",
+      },
+      reviewed_document_ids: [DOCUMENT_ID],
+      terminated_effective_on: "2027-10-01",
+      published_by: USER_ID,
+      published_at: NOW,
+      created_at: NOW,
+      created_by: USER_ID,
+      terms: [],
+      relations: [],
+    };
+    const baseHandler = defaultFetchHandler([initialTerm]);
+    let termsGetCount = 0;
+    const publishBodies: Record<string, unknown>[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === `/api/v1/agreements/${AGREEMENT_ID}/draft-terms` && method === "GET") {
+          termsGetCount += 1;
+          return jsonRes({ items: termsGetCount === 1 ? [initialTerm] : [refreshedTerm] });
+        }
+        if (url === `/api/v1/agreements/${AGREEMENT_ID}/versions` && method === "GET") {
+          return jsonRes({ items: [] });
+        }
+        if (url === `/api/v1/agreements/${AGREEMENT_ID}/publish` && method === "POST") {
+          publishBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          if (publishBodies.length === 1) {
+            return problemRes("row_version_conflict", 409);
+          }
+          return jsonRes(publishedV3, 201);
+        }
+        return baseHandler(input, init);
+      }),
+    );
+
+    render(
+      <ReviewWorkspace
+        agreementId={AGREEMENT_ID}
+        urlDocumentId={DOCUMENT_ID}
+        invalidUrlDocumentId={false}
+        session={makeSession(true)}
+        onUnauthenticated={vi.fn()}
+        onNavigate={vi.fn()}
+        onBackHome={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Synthetic Creator Deal")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /versions & publish/i }));
+    await screen.findByText("No published versions yet.");
+
+    const dateInput = screen.getByLabelText(/terminated effective on/i) as HTMLInputElement;
+    const confirmBox = screen.getByLabelText(/i confirm this snapshot should be published/i);
+    const publishBtn = screen.getByRole("button", { name: "Publish version" });
+
+    fireEvent.change(dateInput, { target: { value: "2027-10-01" } });
+    fireEvent.click(confirmBox);
+    fireEvent.click(publishBtn);
+
+    expect(await screen.findByTestId("conflict-banner")).toBeInTheDocument();
+    expect(confirmBox).not.toBeChecked();
+    expect(publishBtn).toBeDisabled();
+    expect(dateInput.value).toBe("2027-10-01");
+    expect(publishBodies).toHaveLength(1);
+    expect(publishBodies[0]).toEqual({
+      terminated_effective_on: "2027-10-01",
+      expected_term_versions: { [TERM_ID_1]: 1 },
+    });
+
+    // Reload latest updates draft term version, keeps confirmation unchecked, and does not auto-retry.
+    fireEvent.click(screen.getByRole("button", { name: "Reload latest" }));
+    await waitFor(() => expect(screen.queryByTestId("conflict-banner")).not.toBeInTheDocument());
+    expect(confirmBox).not.toBeChecked();
+    expect(publishBtn).toBeDisabled();
+    expect(publishBodies).toHaveLength(1);
+    expect(dateInput.value).toBe("2027-10-01");
+
+    // Re-confirming submits refreshed expected_term_versions.
+    fireEvent.click(confirmBox);
+    expect(publishBtn).toBeEnabled();
+    fireEvent.click(publishBtn);
+
+    expect(await screen.findByTestId("publish-success")).toHaveTextContent("v3");
+    expect(publishBodies).toHaveLength(2);
+    expect(publishBodies[1]).toEqual({
+      terminated_effective_on: "2027-10-01",
+      expected_term_versions: { [TERM_ID_1]: 2 },
+    });
   });
 });

@@ -4,6 +4,7 @@ import type { AuthSession } from "../api/auth";
 import { ServerWakeNotice } from "../components/ServerWakeNotice";
 import { AuthPanel } from "../features/auth/AuthPanel";
 import { ReviewWorkspace } from "../features/review/ReviewWorkspace";
+import { RightsInventory } from "../features/rights/RightsInventory";
 import { buildHomePath, parseRoute, type AppRoute } from "../lib/routes";
 
 function readCurrentRoute(): AppRoute {
@@ -57,10 +58,11 @@ export function App() {
     };
   }, []);
 
-  const isReviewView = route.kind === "agreement_review" && session !== null;
+  const isWideView =
+    (route.kind === "agreement_review" || route.kind === "rights_inventory") && session !== null;
 
   return (
-    <main className={`app-shell${isReviewView ? " app-shell-wide" : ""}`}>
+    <main className={`app-shell${isWideView ? " app-shell-wide" : ""}`}>
       <header className="app-header">
         <h1 className="app-title">Licentra</h1>
         <p className="app-tagline">Creator usage-rights management platform.</p>
@@ -87,6 +89,16 @@ export function App() {
           invalidUrlDocumentId={route.invalidDocumentId}
           routeVersion={routeVersion}
           session={session}
+          onUnauthenticated={handleUnauthenticated}
+          onNavigate={navigate}
+          onBackHome={handleBackHome}
+        />
+      ) : route.kind === "rights_inventory" && session !== null ? (
+        <RightsInventory
+          initialAgreementId={route.agreementId}
+          invalidAgreementId={route.invalidAgreementId}
+          initialCategory={route.category}
+          routeVersion={routeVersion}
           onUnauthenticated={handleUnauthenticated}
           onNavigate={navigate}
           onBackHome={handleBackHome}

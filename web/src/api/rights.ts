@@ -138,6 +138,108 @@ export interface CategoryReviewUpsertBody {
   note: string | null;
 }
 
+export interface PublishGateError {
+  readonly code: string;
+  readonly message: string;
+  readonly category?: string;
+  readonly term_key?: string;
+}
+
+export interface PublishRightsBody {
+  terminated_effective_on?: string | null;
+  expected_term_versions?: Record<string, number> | null;
+}
+
+export interface TermEvidenceResponse {
+  id: string;
+  term_id: string;
+  document_id: string;
+  page_no: number;
+  block_ids: string[];
+  quote: string;
+  quote_verified: boolean;
+  regions: EvidenceRegion[];
+  location_quality: LocationQuality;
+  geometry_version: string | null;
+  created_at: string;
+  created_by: string | null;
+}
+
+export interface PublishedTermResponse {
+  id: string;
+  rights_version_id: string;
+  term_key: string;
+  category: TermCategory;
+  schema_version: string;
+  payload: Record<string, unknown>;
+  payload_hash: string;
+  source_document_id: string;
+  evidence: TermEvidenceResponse[];
+  created_at: string;
+  created_by: string | null;
+}
+
+export interface TermRelationResponse {
+  id: string;
+  rights_version_id: string;
+  from_term_id: string;
+  to_term_id: string;
+  relation: RelationKind;
+  effective_from: string | null;
+  created_at: string;
+  created_by: string | null;
+}
+
+export interface RightsVersionResponse {
+  id: string;
+  org_id: string;
+  agreement_id: string;
+  version_no: number;
+  category_states: Record<TermCategory, CategoryReviewState>;
+  reviewed_document_ids: string[];
+  terminated_effective_on: string | null;
+  published_by: string | null;
+  published_at: string;
+  created_at: string;
+  created_by: string | null;
+  terms: PublishedTermResponse[];
+  relations: TermRelationResponse[];
+}
+
+export interface RightsVersionListResponse {
+  items: RightsVersionResponse[];
+}
+
+export interface PublishedRightItemResponse {
+  id: string;
+  rights_version_id: string;
+  agreement_id: string;
+  version_no: number;
+  term_key: string;
+  category: TermCategory;
+  category_state: CategoryReviewState;
+  payload: Record<string, unknown>;
+  payload_hash: string;
+  schema_version: string;
+  source_document_id: string;
+  terminated_effective_on: string | null;
+  published_at: string;
+  evidence: TermEvidenceResponse[];
+  created_at: string;
+}
+
+export interface PublishedRightsListResponse {
+  items: PublishedRightItemResponse[];
+  next_cursor: string | null;
+}
+
+export interface ListPublishedRightsOptions {
+  agreementId?: string | null;
+  category?: TermCategory | null;
+  cursor?: string | null;
+  limit?: number;
+}
+
 export interface MutationOptions {
   csrfTokenFallback?: string | null;
   signal?: AbortSignal;
@@ -147,11 +249,12 @@ export type RightsResult<T> =
   | { kind: "ok"; data: T }
   | { kind: "unauthenticated" }
   | { kind: "unavailable" }
-  | { kind: "error"; status: number; code: string; message: string };
+  | { kind: "error"; status: number; code: string; message: string; errors?: PublishGateError[] };
 
 const AGREEMENTS_BASE = "/api/v1/agreements";
 const DRAFT_TERMS_BASE = "/api/v1/draft-terms";
 const RELATIONS_BASE = "/api/v1/relations";
+const RIGHTS_BASE = "/api/v1/rights";
 
 const VALID_TERM_CATEGORIES: ReadonlySet<string> = new Set<TermCategory>(ALL_TERM_CATEGORIES);
 const VALID_AGREEMENT_STATUSES: ReadonlySet<string> = new Set<AgreementResponse["status"]>([
@@ -185,6 +288,7 @@ const VALID_CATEGORY_STATES: ReadonlySet<string> = new Set<CategoryReviewState>(
 interface ProblemPayload {
   code?: unknown;
   title?: unknown;
+  errors?: unknown;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -352,6 +456,157 @@ function isCategoryReviewResponse(value: unknown): value is CategoryReviewRespon
   );
 }
 
+function isTermEvidenceResponse(value: unknown): value is TermEvidenceResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === "string" &&
+    typeof value.term_id === "string" &&
+    typeof value.document_id === "string" &&
+    typeof value.page_no === "number" &&
+    Number.isInteger(value.page_no) &&
+    value.page_no >= 1 &&
+    Array.isArray(value.block_ids) &&
+    value.block_ids.every((item) => typeof item === "string") &&
+    typeof value.quote === "string" &&
+    typeof value.quote_verified === "boolean" &&
+    Array.isArray(value.regions) &&
+    value.regions.every(isRegion) &&
+    typeof value.location_quality === "string" &&
+    VALID_LOCATION_QUALITIES.has(value.location_quality) &&
+    isNullableString(value.geometry_version) &&
+    typeof value.created_at === "string" &&
+    isNullableString(value.created_by)
+  );
+}
+
+function isPublishedTermResponse(value: unknown): value is PublishedTermResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === "string" &&
+    typeof value.rights_version_id === "string" &&
+    typeof value.term_key === "string" &&
+    typeof value.category === "string" &&
+    VALID_TERM_CATEGORIES.has(value.category) &&
+    typeof value.schema_version === "string" &&
+    isRecord(value.payload) &&
+    typeof value.payload_hash === "string" &&
+    typeof value.source_document_id === "string" &&
+    Array.isArray(value.evidence) &&
+    value.evidence.every(isTermEvidenceResponse) &&
+    typeof value.created_at === "string" &&
+    isNullableString(value.created_by)
+  );
+}
+
+function isTermRelationResponse(value: unknown): value is TermRelationResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === "string" &&
+    typeof value.rights_version_id === "string" &&
+    typeof value.from_term_id === "string" &&
+    typeof value.to_term_id === "string" &&
+    typeof value.relation === "string" &&
+    VALID_RELATION_KINDS.has(value.relation) &&
+    isNullableString(value.effective_from) &&
+    typeof value.created_at === "string" &&
+    isNullableString(value.created_by)
+  );
+}
+
+function isCategoryStatesMap(value: unknown): value is Record<TermCategory, CategoryReviewState> {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return ALL_TERM_CATEGORIES.every((cat) => {
+    const state = value[cat];
+    return typeof state === "string" && VALID_CATEGORY_STATES.has(state);
+  });
+}
+
+function isRightsVersionResponse(value: unknown): value is RightsVersionResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === "string" &&
+    typeof value.org_id === "string" &&
+    typeof value.agreement_id === "string" &&
+    typeof value.version_no === "number" &&
+    Number.isInteger(value.version_no) &&
+    value.version_no >= 1 &&
+    isCategoryStatesMap(value.category_states) &&
+    Array.isArray(value.reviewed_document_ids) &&
+    value.reviewed_document_ids.every((item) => typeof item === "string") &&
+    isNullableString(value.terminated_effective_on) &&
+    isNullableString(value.published_by) &&
+    typeof value.published_at === "string" &&
+    typeof value.created_at === "string" &&
+    isNullableString(value.created_by) &&
+    Array.isArray(value.terms) &&
+    value.terms.every(isPublishedTermResponse) &&
+    Array.isArray(value.relations) &&
+    value.relations.every(isTermRelationResponse)
+  );
+}
+
+function isPublishedRightItemResponse(value: unknown): value is PublishedRightItemResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === "string" &&
+    typeof value.rights_version_id === "string" &&
+    typeof value.agreement_id === "string" &&
+    typeof value.version_no === "number" &&
+    Number.isInteger(value.version_no) &&
+    value.version_no >= 1 &&
+    typeof value.term_key === "string" &&
+    typeof value.category === "string" &&
+    VALID_TERM_CATEGORIES.has(value.category) &&
+    typeof value.category_state === "string" &&
+    VALID_CATEGORY_STATES.has(value.category_state) &&
+    isRecord(value.payload) &&
+    typeof value.payload_hash === "string" &&
+    typeof value.schema_version === "string" &&
+    typeof value.source_document_id === "string" &&
+    isNullableString(value.terminated_effective_on) &&
+    typeof value.published_at === "string" &&
+    Array.isArray(value.evidence) &&
+    value.evidence.every(isTermEvidenceResponse) &&
+    typeof value.created_at === "string"
+  );
+}
+
+function parsePublishGateErrors(raw: unknown): PublishGateError[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const parsed: PublishGateError[] = [];
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item.code !== "string" || typeof item.message !== "string") {
+      continue;
+    }
+    const entry: { code: string; message: string; category?: string; term_key?: string } = {
+      code: item.code,
+      message: item.message,
+    };
+    if (typeof item.category === "string") {
+      entry.category = item.category;
+    }
+    if (typeof item.term_key === "string") {
+      entry.term_key = item.term_key;
+    }
+    parsed.push(entry);
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}
+
 function messageForProblemCode(code: string, status: number): string {
   switch (code) {
     case "agreement_not_found":
@@ -367,7 +622,13 @@ function messageForProblemCode(code: string, status: number): string {
     case "duplicate_relation":
       return "This relation already exists for this agreement.";
     case "row_version_conflict":
-      return "This draft term was modified elsewhere. Reload the latest version before saving.";
+      return "Draft data was modified elsewhere. Reload the latest version before retrying.";
+    case "duplicate_version":
+      return "A rights version with this version number already exists. Reload version history before retrying.";
+    case "publish_validation_failed":
+      return "This agreement is not ready to publish. Resolve all listed publication gate checks.";
+    case "corrupt_rights_version":
+      return "A published rights version has invalid or missing category state data.";
     case "category_mismatch":
       return "The term category must match the payload category.";
     case "self_loop_relation":
@@ -411,12 +672,14 @@ async function parseErrorResponse<T>(response: Response): Promise<RightsResult<T
   }
 
   let code = "";
+  let gateErrors: PublishGateError[] | undefined;
   if (jsonResponse) {
     try {
       const payload = (await response.json()) as ProblemPayload;
       if (typeof payload.code === "string") {
         code = payload.code;
       }
+      gateErrors = parsePublishGateErrors(payload.errors);
     } catch {
       if (response.status === 503) {
         return { kind: "unavailable" };
@@ -438,6 +701,7 @@ async function parseErrorResponse<T>(response: Response): Promise<RightsResult<T
     status: response.status,
     code: resolvedCode,
     message: messageForProblemCode(resolvedCode, response.status),
+    ...(gateErrors ? { errors: gateErrors } : {}),
   };
 }
 
@@ -733,5 +997,81 @@ export async function upsertCategoryReview(
     },
     isCategoryReviewResponse,
     "Received invalid category review response.",
+  );
+}
+
+export async function publishRightsVersion(
+  agreementId: string,
+  body: PublishRightsBody,
+  options: MutationOptions = {},
+): Promise<RightsResult<RightsVersionResponse>> {
+  if (!isValidId(agreementId)) {
+    return invalidIdResult("invalid_agreement_id", "Invalid agreement identifier.");
+  }
+  const serializedBody: Record<string, unknown> = {
+    terminated_effective_on: body.terminated_effective_on ?? null,
+    expected_term_versions:
+      body.expected_term_versions !== undefined && body.expected_term_versions !== null
+        ? { ...body.expected_term_versions }
+        : null,
+  };
+  return requestJson(
+    `${AGREEMENTS_BASE}/${encodeURIComponent(agreementId.trim())}/publish`,
+    {
+      method: "POST",
+      headers: buildMutationHeaders(options, true),
+      body: JSON.stringify(serializedBody),
+      signal: options.signal,
+    },
+    isRightsVersionResponse,
+    "Received invalid published rights version response.",
+  );
+}
+
+export async function listRightsVersions(
+  agreementId: string,
+  signal?: AbortSignal,
+): Promise<RightsResult<RightsVersionListResponse>> {
+  if (!isValidId(agreementId)) {
+    return invalidIdResult("invalid_agreement_id", "Invalid agreement identifier.");
+  }
+  return requestJson(
+    `${AGREEMENTS_BASE}/${encodeURIComponent(agreementId.trim())}/versions`,
+    { method: "GET", headers: { Accept: "application/json" }, signal },
+    (value): value is RightsVersionListResponse =>
+      isRecord(value) && Array.isArray(value.items) && value.items.every(isRightsVersionResponse),
+    "Received invalid rights versions list.",
+  );
+}
+
+export async function listPublishedRights(
+  options: ListPublishedRightsOptions = {},
+  signal?: AbortSignal,
+): Promise<RightsResult<PublishedRightsListResponse>> {
+  const params = new URLSearchParams();
+  const trimmedAgrId = options.agreementId?.trim() ?? "";
+  if (trimmedAgrId) {
+    params.set("agreement_id", trimmedAgrId);
+  }
+  if (options.category) {
+    params.set("category", options.category);
+  }
+  if (options.cursor) {
+    params.set("cursor", options.cursor);
+  }
+  if (options.limit !== undefined) {
+    params.set("limit", String(options.limit));
+  }
+  const query = params.toString();
+  const url = query ? `${RIGHTS_BASE}?${query}` : RIGHTS_BASE;
+  return requestJson(
+    url,
+    { method: "GET", headers: { Accept: "application/json" }, signal },
+    (value): value is PublishedRightsListResponse =>
+      isRecord(value) &&
+      Array.isArray(value.items) &&
+      value.items.every(isPublishedRightItemResponse) &&
+      isNullableString(value.next_cursor),
+    "Received invalid published rights inventory.",
   );
 }
