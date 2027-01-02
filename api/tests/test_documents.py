@@ -631,6 +631,7 @@ def test_get_document_and_private_file_download_headers_and_cross_tenant_404(
         patch("app.modules.identity.repository.list_user_memberships", return_value=[mem]),
         patch("app.modules.identity.repository.get_user_membership_in_org", return_value=mem),
         patch("app.modules.agreements.repository.get_document_by_id", return_value=doc_rec),
+        patch("app.jobs.queue.get_latest_job_by_dedupe_key", return_value=None),
         client,
     ):
         meta_resp = client.get(f"/api/v1/documents/{doc_id}", headers=_headers())
@@ -904,7 +905,7 @@ def test_extract_endpoint_pages_and_cursor_paginated_blocks(tmp_path: Path) -> N
         patch("app.modules.identity.repository.list_user_memberships", return_value=[mem]),
         patch("app.modules.identity.repository.get_user_membership_in_org", return_value=mem),
         patch("app.modules.identity.repository.get_organization_for_update", return_value=org),
-        patch("app.modules.agreements.repository.get_document_by_id", return_value=doc_rec),
+        patch("app.modules.agreements.repository.get_document_for_update", return_value=doc_rec),
         patch(
             "app.jobs.queue.enqueue_job",
             side_effect=[
@@ -1006,6 +1007,7 @@ def test_extract_endpoint_pages_and_cursor_paginated_blocks(tmp_path: Path) -> N
         patch("app.modules.identity.repository.get_user_membership_in_org", return_value=mem),
         patch("app.modules.identity.repository.get_organization_for_update", return_value=org),
         patch("app.modules.agreements.repository.get_document_by_id", return_value=None),
+        patch("app.modules.agreements.repository.get_document_for_update", return_value=None),
         client,
     ):
         assert (

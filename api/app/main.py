@@ -10,10 +10,11 @@ from app.core.config import Settings, load_settings
 from app.core.db import check_db_ready, create_db_engine, verify_runtime_role
 from app.core.errors import register_error_handlers
 from app.jobs.router import router as jobs_router
-from app.jobs.worker import EmbeddedJobWorker, JobHandler
+from app.jobs.worker import EmbeddedJobWorker, JobHandler, TerminalFailureHandler
 from app.modules.agreements.processor import (
     PROCESS_DOCUMENT_JOB_TYPE,
     build_process_document_handler,
+    build_process_document_terminal_failure_handler,
 )
 from app.modules.agreements.router import documents_router
 from app.modules.agreements.router import router as agreements_router
@@ -87,6 +88,7 @@ def create_app(
                     application.state, "storage_adapter", None
                 )
                 resolved_handlers: Mapping[str, JobHandler]
+                resolved_failure_hooks: Mapping[str, TerminalFailureHandler] | None = None
                 if job_handlers is not None:
                     resolved_handlers = job_handlers
                 elif active_storage is not None:
@@ -96,11 +98,17 @@ def create_app(
                             max_pages=active_settings.max_pages,
                         )
                     }
+                    resolved_failure_hooks = {
+                        PROCESS_DOCUMENT_JOB_TYPE: (
+                            build_process_document_terminal_failure_handler()
+                        )
+                    }
                 else:
                     resolved_handlers = {}
                 application.state.job_worker = EmbeddedJobWorker(
                     runtime_engine,
                     resolved_handlers,
+                    on_terminal_failure=resolved_failure_hooks,
                     worker_mode=active_settings.effective_worker_mode,
                 )
         try:

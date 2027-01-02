@@ -13,7 +13,7 @@ from app.jobs.schemas import (
     PermanentJobError,
     RetryableJobError,
 )
-from app.jobs.worker import JobContext, JobHandler
+from app.jobs.worker import JobContext, JobHandler, TerminalFailureHandler
 from app.modules.agreements import repository
 from app.modules.agreements.geometry import (
     DEFAULT_MAX_PAGES,
@@ -212,3 +212,45 @@ def build_process_document_handler(
             raise
 
     return _handle
+
+
+def build_process_document_terminal_failure_handler() -> TerminalFailureHandler:
+    """Return a concurrency-safe terminal-failure callback for ``process_document``.
+
+    Serializes with ``request_document_extraction`` on the target ``documents`` row
+    (``FOR UPDATE``) and executes a fresh ``READ COMMITTED`` latest-job check strictly
+    after acquiring that lock so an older failed job can never overwrite a newer
+    re-queued or succeeded extraction.
+    """
+
+    def _on_terminal_failure(ctx: JobContext, _error_code: str) -> None:
+        try:
+            document_id = _parse_document_id(ctx.job.payload)
+        except PermanentJobError:
+            return
+        with tenant_begin(ctx.engine, org_id=ctx.job.org_id) as conn:
+            doc = repository.get_document_for_update(
+                conn,
+                org_id=ctx.job.org_id,
+                document_id=document_id,
+            )
+            if doc is None or doc.processing_status not in (
+                DocumentProcessingStatus.UPLOADED.value,
+                DocumentProcessingStatus.PROCESSING.value,
+            ):
+                return
+            if not queue.is_latest_failed_job(
+                conn,
+                org_id=ctx.job.org_id,
+                job_id=ctx.job.id,
+                job_type=PROCESS_DOCUMENT_JOB_TYPE,
+                dedupe_key=document_job_dedupe_key(document_id),
+            ):
+                return
+            repository.mark_document_failed_if_current(
+                conn,
+                org_id=ctx.job.org_id,
+                document_id=document_id,
+            )
+
+    return _on_terminal_failure

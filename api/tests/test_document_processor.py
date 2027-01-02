@@ -2,6 +2,7 @@ import logging
 import threading
 import uuid
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -22,6 +23,7 @@ from app.modules.agreements.geometry import PdfGeometryError
 from app.modules.agreements.processor import (
     PROCESS_DOCUMENT_JOB_TYPE,
     build_process_document_handler,
+    build_process_document_terminal_failure_handler,
 )
 from app.modules.agreements.repository import DocumentRecord
 from app.storage.base import ObjectNotFoundError, StorageError
@@ -270,3 +272,67 @@ def test_processor_invalid_payload_and_lease_loss_refuse_writes() -> None:
     mock_pages.assert_not_called()
     mock_blocks.assert_not_called()
     assert [c.kwargs["processing_status"] for c in mock_status.call_args_list] == ["processing"]
+
+
+def test_terminal_failure_handler_locks_doc_checks_latest_and_guards_status() -> None:
+    engine, _conn = _fake_engine()
+    org_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    hook = build_process_document_terminal_failure_handler()
+    ctx = _job_ctx(engine, org_id=org_id, payload={"document_id": str(doc_id)}, attempts=4)
+    events: list[str] = []
+
+    def _lock_doc(*_a: Any, **_kw: Any) -> DocumentRecord:
+        events.append("lock_doc")
+        return replace(_doc_record(org_id, doc_id), processing_status="processing")
+
+    def _check_latest(*_a: Any, **_kw: Any) -> bool:
+        events.append("check_latest")
+        return True
+
+    def _mark_failed(*_a: Any, **_kw: Any) -> bool:
+        events.append("mark_failed")
+        return True
+
+    # Happy path: locks document FOR UPDATE, then checks latest failed job, then marks failed.
+    with (
+        patch("app.modules.agreements.repository.get_document_for_update", side_effect=_lock_doc),
+        patch("app.jobs.queue.is_latest_failed_job", side_effect=_check_latest),
+        patch(
+            "app.modules.agreements.repository.mark_document_failed_if_current",
+            side_effect=_mark_failed,
+        ),
+    ):
+        hook(ctx, "handler_error")
+    assert events == ["lock_doc", "check_latest", "mark_failed"]
+
+    # Newer job exists -> must NOT overwrite document status.
+    with (
+        patch(
+            "app.modules.agreements.repository.get_document_for_update",
+            return_value=replace(_doc_record(org_id, doc_id), processing_status="uploaded"),
+        ),
+        patch("app.jobs.queue.is_latest_failed_job", return_value=False),
+        patch("app.modules.agreements.repository.mark_document_failed_if_current") as mock_mark,
+    ):
+        hook(ctx, "handler_error")
+    mock_mark.assert_not_called()
+
+    # Document already ready_for_review -> must NOT query jobs or overwrite status.
+    with (
+        patch(
+            "app.modules.agreements.repository.get_document_for_update",
+            return_value=replace(_doc_record(org_id, doc_id), processing_status="ready_for_review"),
+        ),
+        patch("app.jobs.queue.is_latest_failed_job") as mock_latest,
+        patch("app.modules.agreements.repository.mark_document_failed_if_current") as mock_mark,
+    ):
+        hook(ctx, "handler_error")
+    mock_latest.assert_not_called()
+    mock_mark.assert_not_called()
+
+    # Invalid payload -> safe no-op without opening DB lock.
+    bad_ctx = _job_ctx(engine, org_id=org_id, payload={"document_id": "invalid"})
+    with patch("app.modules.agreements.repository.get_document_for_update") as mock_lock:
+        hook(bad_ctx, "handler_error")
+    mock_lock.assert_not_called()

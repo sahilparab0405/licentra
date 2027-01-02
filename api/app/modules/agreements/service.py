@@ -21,6 +21,7 @@ from app.core.pagination import (
 )
 from app.core.tenancy import tenant_begin, tenant_connect
 from app.jobs import queue as job_queue
+from app.jobs.schemas import JobStatus
 from app.jobs.worker import EmbeddedJobWorker
 from app.modules.agreements import repository
 from app.modules.agreements.pdf_validate import ValidatedPdf
@@ -721,7 +722,7 @@ def request_document_extraction(
             context,
             Action.UPLOAD_AGREEMENTS,
         )
-        record = repository.get_document_by_id(
+        record = repository.get_document_for_update(
             conn,
             org_id=org.id,
             document_id=document_id,
@@ -814,16 +815,30 @@ def get_document(
     *,
     document_id: uuid.UUID,
 ) -> DocumentResponse:
-    """Retrieve one document's metadata inside the caller's active organization."""
+    """Retrieve one document's metadata with read-time failed-job reconciliation (Option B-2)."""
     with tenant_connect(engine, org_id=context.org.id, user_id=context.session.user_id) as conn:
         record = repository.get_document_by_id(
             conn,
             org_id=context.org.id,
             document_id=document_id,
         )
-    if record is None:
-        raise _document_not_found()
-    return _document_response(record)
+        if record is None:
+            raise _document_not_found()
+        latest_job = None
+        if record.processing_status in (
+            DocumentProcessingStatus.UPLOADED.value,
+            DocumentProcessingStatus.PROCESSING.value,
+        ):
+            latest_job = job_queue.get_latest_job_by_dedupe_key(
+                conn,
+                org_id=context.org.id,
+                job_type=PROCESS_DOCUMENT_JOB_TYPE,
+                dedupe_key=document_job_dedupe_key(record.id),
+            )
+    resp = _document_response(record)
+    if latest_job is not None and latest_job.status == JobStatus.FAILED:
+        return resp.model_copy(update={"processing_status": DocumentProcessingStatus.FAILED})
+    return resp
 
 
 def get_document_file(

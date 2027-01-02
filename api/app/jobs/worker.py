@@ -16,6 +16,7 @@ from app.jobs.schemas import (
     ClaimedJob,
     JobNotFoundError,
     JobStage,
+    JobStatus,
     LeaseLostError,
     PermanentJobError,
     RetryableJobError,
@@ -48,6 +49,7 @@ class JobContext:
 
 
 JobHandler = Callable[[JobContext], None]
+TerminalFailureHandler = Callable[[JobContext, str], None]
 
 
 class EmbeddedJobWorker:
@@ -59,6 +61,7 @@ class EmbeddedJobWorker:
         handlers: Mapping[str, JobHandler],
         *,
         worker_mode: WorkerMode,
+        on_terminal_failure: Mapping[str, TerminalFailureHandler] | None = None,
         lease_seconds: int = DEFAULT_LEASE_SECONDS,
         heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
         idle_sleep_seconds: float = DEFAULT_IDLE_SLEEP_SECONDS,
@@ -72,6 +75,9 @@ class EmbeddedJobWorker:
 
         self._engine = engine
         self._handlers = dict(handlers)
+        self._on_terminal_failure = (
+            dict(on_terminal_failure) if on_terminal_failure is not None else {}
+        )
         self._worker_mode = worker_mode
         self._lease_seconds = lease_seconds
         self._heartbeat_seconds = heartbeat_seconds
@@ -269,9 +275,28 @@ class EmbeddedJobWorker:
                 new_status.value,
                 error_code,
             )
+            if new_status == JobStatus.FAILED:
+                self._invoke_terminal_failure(job, error_code=error_code)
         except LeaseLostError:
             logger.warning(
                 "job_lease_fenced_on_failure job_id=%s job_type=%s",
                 job.id,
                 job.type,
+            )
+
+    def _invoke_terminal_failure(self, job: ClaimedJob, *, error_code: str) -> None:
+        callback = self._on_terminal_failure.get(job.type)
+        if callback is None:
+            return
+        try:
+            callback(
+                JobContext(engine=self._engine, job=job, lease_lost=threading.Event()),
+                error_code,
+            )
+        except Exception as exc:
+            logger.error(
+                "job_terminal_failure_hook_error job_id=%s job_type=%s error_type=%s",
+                job.id,
+                job.type,
+                type(exc).__name__,
             )

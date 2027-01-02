@@ -234,6 +234,25 @@ def get_document_by_id(
     return _document_from_row(row) if row is not None else None
 
 
+def get_document_for_update(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+) -> DocumentRecord | None:
+    """Lock and fetch one document row strictly scoped to ``org_id``."""
+    stmt = (
+        select(*_document_columns())
+        .where(
+            Document.org_id == org_id,
+            Document.id == document_id,
+        )
+        .with_for_update()
+    )
+    row = conn.execute(stmt).one_or_none()
+    return _document_from_row(row) if row is not None else None
+
+
 def get_document_by_agreement_sha256(
     conn: Connection,
     *,
@@ -314,6 +333,25 @@ def update_document_processing_status(
             Document.id == document_id,
         )
         .values(processing_status=processing_status)
+    )
+    return result.rowcount == 1
+
+
+def mark_document_failed_if_current(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+) -> bool:
+    """Mark a document ``failed`` only while it is still ``uploaded`` or ``processing``."""
+    result = conn.execute(
+        update(Document)
+        .where(
+            Document.org_id == org_id,
+            Document.id == document_id,
+            Document.processing_status.in_(("uploaded", "processing")),
+        )
+        .values(processing_status="failed")
     )
     return result.rowcount == 1
 

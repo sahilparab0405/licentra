@@ -551,3 +551,90 @@ def test_worker_stops_heartbeat_before_terminal_writes() -> None:
     ):
         assert fail_worker.run_once() is True
     mock_fail.assert_called_once()
+
+
+def test_worker_on_terminal_failure_fires_only_on_failed_and_sanitizes_errors(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    engine = MagicMock()
+    calls: list[tuple[uuid.UUID, str]] = []
+
+    def _hook(ctx: JobContext, error_code: str) -> None:
+        calls.append((ctx.job.id, error_code))
+
+    # 1. QUEUED retry -> hook MUST NOT fire.
+    retry_job = _make_claimed_job(attempts=1, max_attempts=4)
+    retry_worker = EmbeddedJobWorker(
+        engine,
+        {"process_document": lambda _ctx: (_ for _ in ()).throw(RuntimeError("boom"))},
+        on_terminal_failure={"process_document": _hook},
+        worker_mode="off",
+        lease_seconds=10,
+        heartbeat_seconds=1.0,
+    )
+    with (
+        patch("app.jobs.queue.claim_next_job", return_value=retry_job),
+        patch("app.jobs.queue.heartbeat_job", return_value=True),
+        patch("app.jobs.queue.fail_or_retry_job", return_value=JobStatus.QUEUED),
+    ):
+        assert retry_worker.run_once() is True
+    assert calls == []
+
+    # 2. LeaseLostError on fail_or_retry_job -> hook MUST NOT fire.
+    lost_job = _make_claimed_job(attempts=4, max_attempts=4)
+    lost_worker = EmbeddedJobWorker(
+        engine,
+        {"process_document": lambda _ctx: (_ for _ in ()).throw(RuntimeError("boom"))},
+        on_terminal_failure={"process_document": _hook},
+        worker_mode="off",
+        lease_seconds=10,
+        heartbeat_seconds=1.0,
+    )
+    with (
+        patch("app.jobs.queue.claim_next_job", return_value=lost_job),
+        patch("app.jobs.queue.heartbeat_job", return_value=True),
+        patch("app.jobs.queue.fail_or_retry_job", side_effect=LeaseLostError("lost")),
+    ):
+        assert lost_worker.run_once() is True
+    assert calls == []
+
+    # 3. Unexpected final exception returning JobStatus.FAILED -> hook MUST fire once.
+    final_job = _make_claimed_job(attempts=4, max_attempts=4)
+    final_worker = EmbeddedJobWorker(
+        engine,
+        {"process_document": lambda _ctx: (_ for _ in ()).throw(RuntimeError("SECRET_ERR"))},
+        on_terminal_failure={"process_document": _hook},
+        worker_mode="off",
+        lease_seconds=10,
+        heartbeat_seconds=1.0,
+    )
+    with (
+        patch("app.jobs.queue.claim_next_job", return_value=final_job),
+        patch("app.jobs.queue.heartbeat_job", return_value=True),
+        patch("app.jobs.queue.fail_or_retry_job", return_value=JobStatus.FAILED),
+    ):
+        assert final_worker.run_once() is True
+    assert calls == [(final_job.id, "handler_error")]
+
+    # 4. Callback exception is caught and sanitized (no secret leakage, loop survives).
+    def _bad_hook(_ctx: JobContext, _error_code: str) -> None:
+        raise RuntimeError("SENSITIVE_HOOK_DETAIL")
+
+    bad_hook_worker = EmbeddedJobWorker(
+        engine,
+        {"process_document": lambda _ctx: (_ for _ in ()).throw(RuntimeError("boom"))},
+        on_terminal_failure={"process_document": _bad_hook},
+        worker_mode="off",
+        lease_seconds=10,
+        heartbeat_seconds=1.0,
+    )
+    with (
+        caplog.at_level(logging.ERROR, logger="licentra.jobs.worker"),
+        patch("app.jobs.queue.claim_next_job", return_value=final_job),
+        patch("app.jobs.queue.heartbeat_job", return_value=True),
+        patch("app.jobs.queue.fail_or_retry_job", return_value=JobStatus.FAILED),
+    ):
+        assert bad_hook_worker.run_once() is True
+    assert "job_terminal_failure_hook_error" in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert "SENSITIVE_HOOK_DETAIL" not in caplog.text

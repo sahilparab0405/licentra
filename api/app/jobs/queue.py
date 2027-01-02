@@ -405,3 +405,88 @@ def get_job_by_id(
         finished_at=rec_finished_at,
         created_at=rec_created_at,
     )
+
+
+def get_latest_job_by_dedupe_key(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    job_type: str,
+    dedupe_key: str,
+) -> JobResponse | None:
+    """Return the newest job for ``(org_id, job_type, dedupe_key)`` or ``None``."""
+    cleaned_type = job_type.strip()
+    cleaned_dedupe = dedupe_key.strip()
+    if not cleaned_type or not cleaned_dedupe:
+        raise ValueError("job_type and dedupe_key must be non-blank.")
+    row = conn.execute(
+        select(
+            Job.id,
+            Job.org_id,
+            Job.type,
+            Job.status,
+            Job.stage,
+            Job.attempts,
+            Job.max_attempts,
+            Job.run_after,
+            Job.last_error_code,
+            Job.started_at,
+            Job.finished_at,
+            Job.created_at,
+        )
+        .where(
+            Job.org_id == org_id,
+            Job.type == cleaned_type,
+            Job.dedupe_key == cleaned_dedupe,
+        )
+        .order_by(Job.created_at.desc(), Job.id.desc())
+        .limit(1)
+    ).one_or_none()
+    if row is None:
+        return None
+    (
+        rec_id,
+        rec_org_id,
+        rec_type,
+        rec_status,
+        rec_stage,
+        rec_attempts,
+        rec_max_attempts,
+        rec_run_after,
+        rec_last_error_code,
+        rec_started_at,
+        rec_finished_at,
+        rec_created_at,
+    ) = row
+    return JobResponse(
+        id=rec_id,
+        org_id=rec_org_id,
+        type=str(rec_type),
+        status=JobStatus(rec_status),
+        stage=JobStage(rec_stage) if rec_stage is not None else None,
+        attempts=int(rec_attempts),
+        max_attempts=int(rec_max_attempts),
+        run_after=rec_run_after,
+        last_error_code=str(rec_last_error_code) if rec_last_error_code is not None else None,
+        started_at=rec_started_at,
+        finished_at=rec_finished_at,
+        created_at=rec_created_at,
+    )
+
+
+def is_latest_failed_job(
+    conn: Connection,
+    *,
+    org_id: uuid.UUID,
+    job_id: uuid.UUID,
+    job_type: str,
+    dedupe_key: str,
+) -> bool:
+    """Return ``True`` iff ``job_id`` is the newest job for the key and has status ``failed``."""
+    latest = get_latest_job_by_dedupe_key(
+        conn,
+        org_id=org_id,
+        job_type=job_type,
+        dedupe_key=dedupe_key,
+    )
+    return latest is not None and latest.id == job_id and latest.status == JobStatus.FAILED
