@@ -49,7 +49,7 @@ _PROXY_SECRET = "pg-idem-proxy-shared-secret"
 _SECRET_KEY = "pg-idem-signing-secret-key-at-least-32"
 _ORIGIN = "https://licentra-8w3.pages.dev"
 _PW = "CorrectHorseBatteryStaple!42"
-_APP_ORG_EXPR = "NULLIF(current_setting('app.org_id', true), '')::uuid"
+_APP_ORG_EXPR = "(NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid"
 
 
 def _app_url() -> str:
