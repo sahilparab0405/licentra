@@ -1,3 +1,27 @@
+export type Role = "owner" | "admin" | "rights_reviewer" | "manager" | "viewer";
+
+export type Capability =
+  | "manage_members"
+  | "edit_catalog_and_assets"
+  | "upload_agreements"
+  | "confirm_and_publish_rights"
+  | "record_approvals_resolve_reviews"
+  | "run_checks"
+  | "view_audit_log";
+
+export interface OrgSummary {
+  id: string;
+  name: string;
+  timezone: string;
+  is_demo: boolean;
+  expires_at?: string | null;
+}
+
+export interface MembershipSummary {
+  org: OrgSummary;
+  role: Role;
+}
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -9,6 +33,36 @@ export interface AuthSession {
   active_org_id: string | null;
   expires_at: string;
   csrf_token: string;
+  active_org?: OrgSummary | null;
+  active_role?: Role | null;
+  capabilities?: Capability[];
+  memberships?: MembershipSummary[];
+}
+
+const VALID_ROLES: ReadonlySet<string> = new Set<Role>([
+  "owner",
+  "admin",
+  "rights_reviewer",
+  "manager",
+  "viewer",
+]);
+
+const VALID_CAPABILITIES: ReadonlySet<string> = new Set<Capability>([
+  "manage_members",
+  "edit_catalog_and_assets",
+  "upload_agreements",
+  "confirm_and_publish_rights",
+  "record_approvals_resolve_reviews",
+  "run_checks",
+  "view_audit_log",
+]);
+
+export function hasCapability(session: AuthSession | null, capability: Capability): boolean {
+  return (
+    session !== null &&
+    Array.isArray(session.capabilities) &&
+    session.capabilities.includes(capability)
+  );
 }
 
 export type AuthResult<T> =
@@ -33,6 +87,36 @@ function isJsonContentType(contentType: string | null): boolean {
   return lower.includes("application/problem+json") || lower.includes("application/json");
 }
 
+function isRole(value: unknown): value is Role {
+  return typeof value === "string" && VALID_ROLES.has(value);
+}
+
+function isCapability(value: unknown): value is Capability {
+  return typeof value === "string" && VALID_CAPABILITIES.has(value);
+}
+
+function isOrgSummary(value: unknown): value is OrgSummary {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const org = value as Record<string, unknown>;
+  return (
+    typeof org.id === "string" &&
+    typeof org.name === "string" &&
+    typeof org.timezone === "string" &&
+    typeof org.is_demo === "boolean" &&
+    (org.expires_at === undefined || org.expires_at === null || typeof org.expires_at === "string")
+  );
+}
+
+function isMembershipSummary(value: unknown): value is MembershipSummary {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const entry = value as Record<string, unknown>;
+  return isOrgSummary(entry.org) && isRole(entry.role);
+}
+
 function isAuthSession(value: unknown): value is AuthSession {
   if (typeof value !== "object" || value === null) {
     return false;
@@ -43,14 +127,45 @@ function isAuthSession(value: unknown): value is AuthSession {
     return false;
   }
   const u = user as Record<string, unknown>;
-  return (
+  const baseValid =
     typeof u.id === "string" &&
     typeof u.email === "string" &&
     typeof u.display_name === "string" &&
     (record.active_org_id === null || typeof record.active_org_id === "string") &&
     typeof record.expires_at === "string" &&
-    typeof record.csrf_token === "string"
-  );
+    typeof record.csrf_token === "string";
+  if (!baseValid) {
+    return false;
+  }
+
+  if (
+    record.active_org !== undefined &&
+    record.active_org !== null &&
+    !isOrgSummary(record.active_org)
+  ) {
+    return false;
+  }
+  if (
+    record.active_role !== undefined &&
+    record.active_role !== null &&
+    !isRole(record.active_role)
+  ) {
+    return false;
+  }
+  if (
+    record.capabilities !== undefined &&
+    (!Array.isArray(record.capabilities) || !record.capabilities.every(isCapability))
+  ) {
+    return false;
+  }
+  if (
+    record.memberships !== undefined &&
+    (!Array.isArray(record.memberships) || !record.memberships.every(isMembershipSummary))
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 function formatRetryWait(retryAfterHeader: string | null): string {
