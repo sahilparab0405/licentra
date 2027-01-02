@@ -22,6 +22,11 @@ body {
   padding: 0 1.25rem;
 }
 
+.app-shell-wide {
+  max-width: 82rem;
+  margin: 1.5rem auto;
+}
+
 .app-header {
   margin-bottom: 1.5rem;
 }

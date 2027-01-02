@@ -6,6 +6,7 @@ type AuthState = "checking" | "unauthenticated" | "authenticated" | "unavailable
 
 interface AuthPanelProps {
   wakeSignal?: number;
+  onSessionChange?: (session: AuthSession | null) => void;
 }
 
 function formatExpiry(isoTimestamp: string): string {
@@ -16,7 +17,7 @@ function formatExpiry(isoTimestamp: string): string {
   return parsed.toLocaleString();
 }
 
-export function AuthPanel({ wakeSignal = 0 }: AuthPanelProps) {
+export function AuthPanel({ wakeSignal = 0, onSessionChange }: AuthPanelProps) {
   const [checkTrigger, setCheckTrigger] = useState(0);
   const [status, setStatus] = useState<AuthState>("checking");
   const [session, setSession] = useState<AuthSession | null>(null);
@@ -31,6 +32,11 @@ export function AuthPanel({ wakeSignal = 0 }: AuthPanelProps) {
   const lastWakeSignalRef = useRef(wakeSignal);
   const pendingWakeRetryRef = useRef(false);
   const submittingRef = useRef(false);
+  const onSessionChangeRef = useRef(onSessionChange);
+
+  useEffect(() => {
+    onSessionChangeRef.current = onSessionChange;
+  }, [onSessionChange]);
 
   useEffect(() => {
     statusRef.current = status;
@@ -75,6 +81,7 @@ export function AuthPanel({ wakeSignal = 0 }: AuthPanelProps) {
         return;
       }
       setSession(null);
+      onSessionChangeRef.current?.(null);
       statusRef.current = "unavailable";
       setStatus("unavailable");
     };
@@ -89,11 +96,13 @@ export function AuthPanel({ wakeSignal = 0 }: AuthPanelProps) {
         if (result.kind === "ok") {
           pendingWakeRetryRef.current = false;
           setSession(result.data);
+          onSessionChangeRef.current?.(result.data);
           statusRef.current = "authenticated";
           setStatus("authenticated");
         } else if (result.kind === "unauthenticated") {
           pendingWakeRetryRef.current = false;
           setSession(null);
+          onSessionChangeRef.current?.(null);
           statusRef.current = "unauthenticated";
           setStatus("unauthenticated");
         } else if (result.kind === "unavailable") {
@@ -101,6 +110,7 @@ export function AuthPanel({ wakeSignal = 0 }: AuthPanelProps) {
         } else {
           pendingWakeRetryRef.current = false;
           setSession(null);
+          onSessionChangeRef.current?.(null);
           setErrorMessage(result.message);
           statusRef.current = "unauthenticated";
           setStatus("unauthenticated");
@@ -158,6 +168,7 @@ export function AuthPanel({ wakeSignal = 0 }: AuthPanelProps) {
 
     if (result.kind === "ok") {
       setSession(result.data);
+      onSessionChangeRef.current?.(result.data);
       setEmail("");
       setErrorMessage(null);
       statusRef.current = "authenticated";
@@ -197,6 +208,7 @@ export function AuthPanel({ wakeSignal = 0 }: AuthPanelProps) {
 
     if (result.kind === "ok" || result.kind === "unauthenticated") {
       setSession(null);
+      onSessionChangeRef.current?.(null);
       setPassword("");
       setErrorMessage(null);
       statusRef.current = "unauthenticated";
