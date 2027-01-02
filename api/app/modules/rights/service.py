@@ -888,11 +888,13 @@ def publish_rights_version(
             draft_term_ids=draft_term_ids,
             for_update=True,
         )
+        # Organization/agreement locks serialize draft-relation mutations; draft_relations
+        # intentionally has no UPDATE grant for licentra_app (SELECT FOR UPDATE requires UPDATE).
         locked_relations = repository.list_draft_relations(
             conn,
             org_id=org.id,
             agreement_id=agreement_id,
-            for_update=True,
+            for_update=False,
         )
         locked_reviews = repository.list_category_reviews(
             conn,

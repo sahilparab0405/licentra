@@ -626,7 +626,7 @@ def test_publish_service_lock_order_expected_versions_and_audit() -> None:
     def _list_rel(
         *_args: Any, for_update: bool = False, **_kwargs: Any
     ) -> list[DraftRelationRecord]:
-        assert for_update is True
+        assert for_update is False
         call_order.append("relations")
         return []
 
