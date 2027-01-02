@@ -293,6 +293,12 @@
   color: #374151;
 }
 
+.review-upload-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
 .review-filter-bar {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto;

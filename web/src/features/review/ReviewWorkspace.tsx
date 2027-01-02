@@ -5,6 +5,7 @@ import {
   fetchDocumentBlocks,
   fetchDocumentPages,
   type DocumentPageResponse,
+  type DocumentUploadPayload,
   type TextBlockResponse,
 } from "../../api/documents";
 import {
@@ -32,6 +33,8 @@ import {
 } from "../../api/rights";
 import { mapEvidenceToHighlight, type CategoryReviewState, type TermCategory } from "../../lib/rightsTerms";
 import { buildAgreementReviewPath, buildRightsPath, isUuid } from "../../lib/routes";
+import { JobStatus } from "../agreements/JobStatus";
+import { UploadPanel } from "../agreements/UploadPanel";
 import { CategoryChecklist } from "./CategoryChecklist";
 import { CategoryForm } from "./CategoryForm";
 import { PdfViewer, type ManualEvidenceSelection } from "./PdfViewer";
@@ -52,7 +55,12 @@ export interface ReviewWorkspaceProps {
   readonly onBackHome: () => void;
 }
 
-type WorkspaceTab = "terms" | "relations" | "checklist" | "versions";
+type WorkspaceTab = "terms" | "relations" | "checklist" | "documents" | "versions";
+
+interface TrackedUploadJob {
+  readonly documentId: string;
+  readonly jobId: string | null;
+}
 
 interface FormState {
   readonly mode: "create" | "edit";
@@ -90,6 +98,7 @@ export function ReviewWorkspace({
   onBackHome,
 }: ReviewWorkspaceProps) {
   const canMutate = hasCapability(session, "confirm_and_publish_rights");
+  const canUpload = hasCapability(session, "upload_agreements");
 
   const [loadStatus, setLoadStatus] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -145,6 +154,7 @@ export function ReviewWorkspace({
   const [publishError, setPublishError] = useState<string | null>(null);
   const [publishGateErrors, setPublishGateErrors] = useState<PublishGateError[]>([]);
   const [lastPublished, setLastPublished] = useState<RightsVersionResponse | null>(null);
+  const [trackedJob, setTrackedJob] = useState<TrackedUploadJob | null>(null);
 
   const unauthNotifiedRef = useRef(false);
   const onUnauthenticatedRef = useRef(onUnauthenticated);
@@ -620,6 +630,21 @@ export function ReviewWorkspace({
     }
   }, [agreementId, onUnauthenticated]);
 
+  const handleOpenDocument = useCallback(
+    (docId: string) => {
+      setLocalDocChoice({ baseRouteVersion: routeVersion, documentId: docId });
+      setActivePageState({ documentId: docId, pageNo: 1 });
+      setSelectedEvidence(null);
+      setPendingSelection(null);
+      onNavigate(buildAgreementReviewPath(agreementId, docId));
+    },
+    [agreementId, onNavigate, routeVersion],
+  );
+
+  const handleUploaded = useCallback((result: DocumentUploadPayload) => {
+    setTrackedJob({ documentId: result.data.id, jobId: result.data.job_id });
+  }, []);
+
   const handleManualDocSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = manualDocIdInput.trim();
@@ -1048,6 +1073,13 @@ export function ReviewWorkspace({
             </button>
             <button
               type="button"
+              className={`review-tab${activeTab === "documents" ? " review-tab-active" : ""}`}
+              onClick={() => setActiveTab("documents")}
+            >
+              Documents &amp; upload
+            </button>
+            <button
+              type="button"
               className={`review-tab${activeTab === "versions" ? " review-tab-active" : ""}`}
               onClick={() => setActiveTab("versions")}
             >
@@ -1140,6 +1172,45 @@ export function ReviewWorkspace({
               serverError={checklistError}
               onSave={handleSaveCategory}
             />
+          )}
+
+          {activeTab === "documents" && (
+            <div className="review-upload-stack" data-testid="documents-upload-tab">
+              <UploadPanel
+                agreementId={agreementId}
+                canUpload={canUpload}
+                csrfTokenFallback={session.csrf_token}
+                onUnauthenticated={onUnauthenticated}
+                onUploaded={handleUploaded}
+              />
+              {trackedJob ? (
+                <JobStatus
+                  documentId={trackedJob.documentId}
+                  jobId={trackedJob.jobId}
+                  canRetry={canUpload}
+                  csrfTokenFallback={session.csrf_token}
+                  onUnauthenticated={onUnauthenticated}
+                  onOpenDocument={handleOpenDocument}
+                  onRetryQueued={(nextJobId) =>
+                    setTrackedJob((prev) =>
+                      prev ? { documentId: prev.documentId, jobId: nextJobId } : null,
+                    )
+                  }
+                />
+              ) : activeDocumentId ? (
+                <JobStatus
+                  documentId={activeDocumentId}
+                  jobId={null}
+                  canRetry={canUpload}
+                  csrfTokenFallback={session.csrf_token}
+                  onUnauthenticated={onUnauthenticated}
+                  onOpenDocument={handleOpenDocument}
+                  onRetryQueued={(nextJobId) =>
+                    setTrackedJob({ documentId: activeDocumentId, jobId: nextJobId })
+                  }
+                />
+              ) : null}
+            </div>
           )}
 
           {activeTab === "versions" && (

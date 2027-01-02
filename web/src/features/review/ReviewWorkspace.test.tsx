@@ -67,14 +67,22 @@ function problemRes(code: string, status: number): Response {
   });
 }
 
-function makeSession(canMutate: boolean): AuthSession {
+function makeSession(canMutate: boolean, canUpload = canMutate): AuthSession {
+  const capabilities: NonNullable<AuthSession["capabilities"]> = [];
+  if (canMutate) {
+    capabilities.push("confirm_and_publish_rights");
+  }
+  if (canUpload) {
+    capabilities.push("upload_agreements");
+  }
+  capabilities.push("run_checks");
   return {
     user: { id: USER_ID, email: "reviewer@example.com", display_name: "Arjun Reviewer" },
     active_org_id: ORG_ID,
     expires_at: NOW,
     csrf_token: "test-csrf",
     active_role: canMutate ? "rights_reviewer" : "viewer",
-    capabilities: canMutate ? ["confirm_and_publish_rights", "run_checks"] : ["run_checks"],
+    capabilities,
   };
 }
 
@@ -1380,5 +1388,116 @@ describe("ReviewWorkspace", () => {
       terminated_effective_on: "2027-10-01",
       expected_term_versions: { [TERM_ID_1]: 2 },
     });
+  });
+
+  it("integrates UploadPanel and JobStatus in Documents & upload tab, gates by upload_agreements, and opens uploaded document", async () => {
+    const NEW_DOC_ID = "99999999-1111-1111-1111-111111111111";
+    const NEW_JOB_ID = "99999999-2222-2222-2222-222222222222";
+    const baseHandler = defaultFetchHandler([]);
+    const onNavigate = vi.fn();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === `/api/v1/agreements/${AGREEMENT_ID}/documents` && method === "POST") {
+          return jsonRes(
+            {
+              id: NEW_DOC_ID,
+              org_id: ORG_ID,
+              agreement_id: AGREEMENT_ID,
+              kind: "base",
+              version_no: 1,
+              sha256: "f".repeat(64),
+              page_count: 2,
+              processing_status: "uploaded",
+              created_at: NOW,
+              created_by: USER_ID,
+              job_id: NEW_JOB_ID,
+            },
+            202,
+          );
+        }
+        if (url === `/api/v1/jobs/${NEW_JOB_ID}` && method === "GET") {
+          return jsonRes({
+            id: NEW_JOB_ID,
+            org_id: ORG_ID,
+            type: "process_document",
+            status: "succeeded",
+            stage: "segment",
+            attempts: 1,
+            max_attempts: 4,
+            run_after: NOW,
+            last_error_code: null,
+            started_at: NOW,
+            finished_at: NOW,
+            created_at: NOW,
+          });
+        }
+        if (url === `/api/v1/documents/${NEW_DOC_ID}` && method === "GET") {
+          return jsonRes({
+            id: NEW_DOC_ID,
+            org_id: ORG_ID,
+            agreement_id: AGREEMENT_ID,
+            kind: "base",
+            version_no: 1,
+            sha256: "f".repeat(64),
+            page_count: 2,
+            processing_status: "ready_for_review",
+            created_at: NOW,
+            created_by: USER_ID,
+          });
+        }
+        return baseHandler(input, init);
+      }),
+    );
+
+    const { unmount } = render(
+      <ReviewWorkspace
+        agreementId={AGREEMENT_ID}
+        urlDocumentId={null}
+        invalidUrlDocumentId={false}
+        session={makeSession(false, true)}
+        onUnauthenticated={vi.fn()}
+        onNavigate={onNavigate}
+        onBackHome={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Synthetic Creator Deal")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /documents & upload/i }));
+    expect(screen.getByTestId("upload-panel")).toBeInTheDocument();
+
+    const pdf = new File(["%PDF-1.4 ok"], "new.pdf", { type: "application/pdf" });
+    fireEvent.change(screen.getByLabelText("PDF file"), { target: { files: [pdf] } });
+    fireEvent.click(screen.getByRole("button", { name: "Upload PDF" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("job-effective-status")).toHaveTextContent("succeeded");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Open document" }));
+    expect(onNavigate).toHaveBeenCalledWith(
+      `/agreements/${AGREEMENT_ID}/review?documentId=${NEW_DOC_ID}`,
+    );
+    expect(await screen.findByTestId("mock-pdf-viewer")).toHaveTextContent(`doc:${NEW_DOC_ID}`);
+
+    unmount();
+
+    // User without upload_agreements sees read-only notice.
+    render(
+      <ReviewWorkspace
+        agreementId={AGREEMENT_ID}
+        urlDocumentId={null}
+        invalidUrlDocumentId={false}
+        session={makeSession(true, false)}
+        onUnauthenticated={vi.fn()}
+        onNavigate={vi.fn()}
+        onBackHome={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Synthetic Creator Deal")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /documents & upload/i }));
+    expect(screen.getByTestId("upload-readonly-notice")).toBeInTheDocument();
   });
 });
